@@ -89,30 +89,76 @@ def limpar_cadastro_sessao():
         shutil.rmtree(pasta, ignore_errors=True)
     return presos
 
-# Paleta do tema "Cursor Dark Midnight"
-COR_FUNDO = "#191c22"
-COR_SUPERFICIE = "#1e2127"
-COR_CAMPO = "#23272f"
-COR_BORDA = "#2c313b"
-COR_BOTAO = "#2a2f3a"
-COR_BOTAO_HOVER = "#343a47"
-COR_SELECAO = "#2f3646"
-COR_TEXTO = "#d8dee9"
-COR_TEXTO_FORTE = "#eceff4"
-COR_SECUNDARIO = "#7b88a1"
-COR_APAGADO = "#4b5163"
-COR_DESTAQUE = "#88c0d0"
-COR_DESTAQUE_HOVER = "#98d5e7"
-COR_VERDE = "#a3be8c"
-COR_AMARELO = "#ebcb8b"
-COR_LARANJA = "#d08770"
-COR_VERMELHO = "#bf616a"
-COR_AZUL = "#81a1c1"
+# Paleta: vem do tema escuro do smart_album (estilo Photoshop). Os nomes COR_* ficam
+# para o resto da tela continuar funcionando.
+try:
+    _PASTA_SMART = Path(__file__).resolve().parent.parent / "smart_album"
+    if _PASTA_SMART.is_dir() and str(_PASTA_SMART) not in sys.path:
+        sys.path.insert(0, str(_PASTA_SMART))
+    import tema
+except Exception:
+    import types as _types
+
+    # Sem o smart_album por perto: paleta antiga, só para a tela abrir.
+    tema = _types.SimpleNamespace(
+        FUNDO="#191c22", PAINEL="#1e2127", PAINEL_2="#2a2f3a", PAINEL_3="#343a47",
+        BORDA="#2c313b", BORDA_CLARA="#4b5163", TEXTO="#d8dee9", TEXTO_FORTE="#eceff4",
+        TEXTO_FRACO="#7b88a1", DESTAQUE="#88c0d0", DESTAQUE_ESCURO="#2f3646",
+        DESTAQUE_HOVER="#98d5e7", VERDE="#a3be8c", ALERTA="#ebcb8b", ERRO="#bf616a",
+        LARANJA="#d08770", FONTE=("Segoe UI", 10), FONTE_MONO=("Cascadia Mono", 9),
+        configurar=None,
+    )
+
+COR_FUNDO = tema.FUNDO
+COR_SUPERFICIE = tema.PAINEL
+COR_CAMPO = "#262626"  # mesmo fundo de campo do tema (TEntry)
+COR_BORDA = tema.BORDA
+COR_BOTAO = tema.PAINEL_2
+COR_BOTAO_HOVER = tema.PAINEL_3
+COR_SELECAO = tema.DESTAQUE_ESCURO
+COR_TEXTO = tema.TEXTO
+COR_TEXTO_FORTE = tema.TEXTO_FORTE
+COR_SECUNDARIO = tema.TEXTO_FRACO
+COR_APAGADO = tema.BORDA_CLARA
+COR_DESTAQUE = tema.DESTAQUE
+COR_DESTAQUE_HOVER = tema.DESTAQUE_HOVER
+COR_VERDE = tema.VERDE
+COR_AMARELO = tema.ALERTA
+COR_LARANJA = tema.LARANJA
+COR_VERMELHO = tema.ERRO
+COR_AZUL = tema.DESTAQUE
 
 
 def chave_caminho_foto(caminho):
 
     return os.path.normcase(os.path.abspath(os.path.normpath(str(caminho))))
+
+
+def _after_seguro(widget, ms, func, *args):
+    """Agenda callback no tkinter ignorando erro caso a janela já tenha sido fechada."""
+    if widget is None:
+        return None
+    try:
+        if not widget.winfo_exists():
+            return None
+        return widget.after(ms, func, *args)
+    except Exception:
+        return None
+
+
+# 7 boas (parecidas com as capas já feitas) e 7 ousadas (diferentes, mas com jeito de capa): perfil_capas.py
+ROTULO_BOAS = "Boas"
+ROTULO_OUSADAS = "Ousadas ★"
+
+
+def juntar_ousadas(dados_op, por_pasta):
+    """Põe as ousadas como primeira 'pasta' dos botões, antes das pastas do formando."""
+    ousadas = [c for c in ((dados_op or {}).get("ousadas") or []) if isinstance(c, dict) and c.get("caminho")][:7]
+    if not ousadas:
+        return por_pasta
+    novo = {ROTULO_OUSADAS: ousadas}
+    novo.update(por_pasta or {})
+    return novo
 
 
 # ============================================================
@@ -542,6 +588,7 @@ class JanelaCapas:
         self.tk = tk
         self.ttk = ttk
         self.root = root
+        self._fechando = False
         self.processo = None
         self.relatorio_atual = None
         self.resumo = None
@@ -633,6 +680,7 @@ class JanelaCapas:
             + "\n\nOK = fechar mesmo assim | Cancelar = voltar, fechar o Excel e tentar de novo",
         ):
             return
+        self._fechando = True
         self.root.destroy()
 
     @staticmethod
@@ -653,20 +701,23 @@ class JanelaCapas:
 
         tk = self.tk
         ttk = self.ttk
-        estilo = ttk.Style(self.root)
-
-        try:
-            estilo.theme_use("clam")
-        except tk.TclError:
-            pass
-
-        fonte = ("Segoe UI", 10)
         root = self.root
+        tema_ok = callable(getattr(tema, "configurar", None))
+        if tema_ok:
+            tema.configurar(root)
+        else:
+            try:
+                ttk.Style(root).theme_use("clam")
+            except tk.TclError:
+                pass
+        estilo = ttk.Style(root)
+        fonte = tema.FONTE
+        fonte_forte = getattr(tema, "FONTE_FORTE", fonte)
         root.configure(background=COR_SUPERFICIE)
         for chave_opcao, valor in (
-            ("*Text.background", COR_FUNDO),
+            ("*Text.background", COR_CAMPO),
             ("*Text.foreground", COR_TEXTO),
-            ("*Text.insertBackground", COR_DESTAQUE),
+            ("*Text.insertBackground", COR_TEXTO),
             ("*Text.selectBackground", COR_SELECAO),
             ("*Text.selectForeground", COR_TEXTO_FORTE),
             ("*Text.relief", "flat"),
@@ -674,10 +725,10 @@ class JanelaCapas:
             ("*Text.highlightThickness", 1),
             ("*Text.highlightBackground", COR_BORDA),
             ("*Text.highlightColor", COR_APAGADO),
-            ("*Text.padX", 8),
-            ("*Text.padY", 6),
-            ("*Text.font", ("Cascadia Mono", 9)),
-            ("*Toplevel.background", COR_SUPERFICIE),
+            ("*Text.padX", 6),
+            ("*Text.padY", 4),
+            ("*Text.font", tema.FONTE_MONO),
+            ("*Toplevel.background", tema.PAINEL),
             ("*Canvas.highlightThickness", 0),
             ("*TCombobox*Listbox.background", COR_CAMPO),
             ("*TCombobox*Listbox.foreground", COR_TEXTO),
@@ -688,115 +739,39 @@ class JanelaCapas:
             ("*Menu.background", COR_CAMPO),
             ("*Menu.foreground", COR_TEXTO),
             ("*Menu.activeBackground", COR_SELECAO),
+            ("*Menu.activeForeground", COR_TEXTO_FORTE),
             ("*Menu.relief", "flat"),
         ):
             root.option_add(chave_opcao, valor)
 
-        plano = {"bordercolor": COR_BORDA, "lightcolor": COR_BORDA, "darkcolor": COR_BORDA}
-        estilo.configure(".", background=COR_SUPERFICIE, foreground=COR_TEXTO, font=fonte,
-                         focuscolor=COR_SUPERFICIE, troughcolor=COR_FUNDO,
-                         selectbackground=COR_SELECAO, selectforeground=COR_TEXTO_FORTE, **plano)
-        estilo.configure("TFrame", background=COR_SUPERFICIE)
-        estilo.configure("TLabel", background=COR_SUPERFICIE, foreground=COR_TEXTO)
-        estilo.configure("Dica.TLabel", foreground=COR_SECUNDARIO)
-        estilo.configure("Titulo.TLabel", font=("Segoe UI Semibold", 14), foreground=COR_TEXTO_FORTE)
-        estilo.configure("TLabelframe", background=COR_SUPERFICIE, borderwidth=1, relief="solid", **plano)
-        estilo.configure("TLabelframe.Label", background=COR_SUPERFICIE, foreground=COR_SECUNDARIO,
-                         font=("Segoe UI Semibold", 9))
+        if not tema_ok:
+            # Só se o tema do smart_album não estiver disponível: estilo mínimo.
+            estilo.configure(".", background=COR_SUPERFICIE, foreground=COR_TEXTO, font=fonte)
+            estilo.configure("TButton", background=COR_BOTAO, foreground=COR_TEXTO, padding=(8, 3))
+            estilo.configure("TEntry", fieldbackground=COR_CAMPO, foreground=COR_TEXTO)
+
+        # Complementos que o tema não tem.
+        estilo.configure("Primario.TButton", foreground=COR_TEXTO_FORTE, font=fonte_forte)
         estilo.configure("TSeparator", background=COR_BORDA)
 
-        botao = {"bordercolor": COR_BOTAO, "lightcolor": COR_BOTAO, "darkcolor": COR_BOTAO}
-        estilo.configure("TButton", background=COR_BOTAO, foreground=COR_TEXTO, padding=(12, 5),
-                         relief="flat", borderwidth=0, focusthickness=0, **botao)
-        estados_botao = [("disabled", COR_SUPERFICIE), ("pressed", COR_SELECAO), ("active", COR_BOTAO_HOVER)]
-        estilo.map("TButton",
-                   background=estados_botao, bordercolor=estados_botao,
-                   lightcolor=estados_botao, darkcolor=estados_botao,
-                   foreground=[("disabled", COR_APAGADO)])
-        primario = {"bordercolor": COR_DESTAQUE, "lightcolor": COR_DESTAQUE, "darkcolor": COR_DESTAQUE}
-        estilo.configure("Primario.TButton", background=COR_DESTAQUE, foreground=COR_FUNDO,
-                         font=("Segoe UI Semibold", 10), **primario)
-        estados_primario = [("disabled", COR_BOTAO), ("pressed", COR_AZUL), ("active", COR_DESTAQUE_HOVER)]
-        estilo.map("Primario.TButton",
-                   background=estados_primario, bordercolor=estados_primario,
-                   lightcolor=estados_primario, darkcolor=estados_primario,
-                   foreground=[("disabled", COR_APAGADO)])
-        campo = {"fieldbackground": COR_CAMPO, "foreground": COR_TEXTO, "insertcolor": COR_DESTAQUE,
-                 "bordercolor": COR_BORDA, "lightcolor": COR_CAMPO, "darkcolor": COR_CAMPO}
-        foco = [("focus", COR_APAGADO)]
-        estilo.configure("TEntry", padding=(8, 5), **campo)
-        estilo.map("TEntry", bordercolor=foco, fieldbackground=[("disabled", COR_SUPERFICIE)],
-                   foreground=[("disabled", COR_APAGADO)])
-        estilo.configure("TCombobox", background=COR_CAMPO, arrowcolor=COR_SECUNDARIO, padding=(8, 4),
-                         arrowsize=12, **campo)
-        estilo.map("TCombobox", bordercolor=foco,
-                   fieldbackground=[("readonly", COR_CAMPO), ("disabled", COR_SUPERFICIE)],
-                   background=[("active", COR_BOTAO_HOVER)],
-                   foreground=[("disabled", COR_APAGADO), ("readonly", COR_TEXTO)],
-                   selectbackground=[("readonly", COR_CAMPO)],
-                   selectforeground=[("readonly", COR_TEXTO)],
-                   arrowcolor=[("disabled", COR_APAGADO)])
-        estilo.configure("TSpinbox", background=COR_CAMPO, arrowcolor=COR_SECUNDARIO, padding=(6, 3),
-                         arrowsize=10, **campo)
-        estilo.map("TSpinbox", bordercolor=foco, fieldbackground=[("disabled", COR_SUPERFICIE)],
-                   foreground=[("disabled", COR_APAGADO)], arrowcolor=[("disabled", COR_APAGADO)])
-
-        marcador = {"indicatorbackground": COR_CAMPO, "indicatorforeground": COR_DESTAQUE,
-                    "upperbordercolor": COR_BORDA, "lowerbordercolor": COR_BORDA, "indicatormargin": (0, 0, 6, 0)}
-        for nome_estilo in ("TCheckbutton", "TRadiobutton"):
-            estilo.configure(nome_estilo, background=COR_SUPERFICIE, foreground=COR_TEXTO,
-                             focusthickness=0, **marcador)
-            estilo.map(nome_estilo, background=[("active", COR_SUPERFICIE)],
-                       foreground=[("disabled", COR_APAGADO), ("active", COR_TEXTO_FORTE)],
-                       indicatorbackground=[("selected", COR_CAMPO), ("active", COR_BOTAO)])
-
         sem_borda = {"bordercolor": COR_FUNDO, "lightcolor": COR_FUNDO, "darkcolor": COR_FUNDO}
-        estilo.configure("TNotebook", background=COR_FUNDO, borderwidth=0, tabmargins=(0, 0, 0, 0), **sem_borda)
-        estilo.configure("TNotebook.Tab", background=COR_FUNDO, foreground=COR_SECUNDARIO,
-                         padding=(18, 9), borderwidth=0, focuscolor=COR_FUNDO, **sem_borda)
-        estilo.map("TNotebook.Tab",
-                   background=[("selected", COR_SUPERFICIE), ("active", COR_FUNDO)],
-                   foreground=[("selected", COR_TEXTO_FORTE), ("active", COR_TEXTO)],
-                   bordercolor=[("selected", COR_SUPERFICIE)],
-                   lightcolor=[("selected", COR_SUPERFICIE)],
-                   darkcolor=[("selected", COR_SUPERFICIE)],
-                   expand=[("selected", (0, 0, 0, 0))])
-
         lista = {"background": COR_FUNDO, "fieldbackground": COR_FUNDO, "foreground": COR_TEXTO,
-                 "borderwidth": 0, **sem_borda}
-        estilo.configure("Treeview", rowheight=28, **lista)
+                 "borderwidth": 0, "font": fonte, **sem_borda}
+        estilo.configure("Treeview", rowheight=22, **lista)
         estilo.configure("Review.Treeview", rowheight=58, **lista)
         for nome_estilo in ("Treeview", "Review.Treeview"):
             estilo.map(nome_estilo, background=[("selected", COR_SELECAO)],
                        foreground=[("selected", COR_TEXTO_FORTE)])
-        estilo.configure("Treeview.Heading", background=COR_FUNDO, foreground=COR_SECUNDARIO,
-                         font=("Segoe UI Semibold", 9), padding=(8, 6), relief="flat", borderwidth=0,
-                         **sem_borda)
-        estilo.map("Treeview.Heading", background=[("active", COR_SUPERFICIE)],
+        estilo.configure("Treeview.Heading", background=tema.CABECALHO if hasattr(tema, "CABECALHO") else COR_SUPERFICIE,
+                         foreground=COR_SECUNDARIO, font=fonte_forte, padding=(6, 3), relief="flat",
+                         borderwidth=0, **sem_borda)
+        estilo.map("Treeview.Heading", background=[("active", COR_BOTAO_HOVER)],
                    foreground=[("active", COR_TEXTO)])
         try:
             estilo.layout("Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
             estilo.layout("Review.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
         except tk.TclError:
             pass
-
-        barra = {"background": COR_BOTAO, "troughcolor": COR_FUNDO, "arrowsize": 10, "borderwidth": 0,
-                 "gripcount": 0, "relief": "flat", **sem_borda}
-        estados_barra = [("pressed", COR_APAGADO), ("active", COR_BOTAO_HOVER)]
-        for orientacao, lado in (("Vertical", "ns"), ("Horizontal", "we")):
-            nome_estilo = orientacao + ".TScrollbar"
-            try:
-                estilo.layout(nome_estilo, [(orientacao + ".Scrollbar.trough", {
-                    "sticky": lado,
-                    "children": [(orientacao + ".Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})],
-                })])
-            except tk.TclError:
-                pass
-            estilo.configure(nome_estilo, **barra)
-            estilo.map(nome_estilo, background=estados_barra)
-        estilo.configure("Horizontal.TScale", background=COR_BOTAO, troughcolor=COR_CAMPO,
-                         sliderthickness=14, borderwidth=0, **sem_borda)
-        estilo.map("Horizontal.TScale", background=[("active", COR_DESTAQUE)])
 
     # --------------------------------------------------------
     # Montagem
@@ -807,16 +782,30 @@ class JanelaCapas:
         tk = self.tk
         ttk = self.ttk
 
+        tema.criar_cabecalho_janela(
+            self.root, "Automação de capas",
+            "Carregue as fotos, escolha curso e plano, revise o recorte e gere as capas (PhotoCraft; Photoshop de reserva).",
+            icone="◆",
+        )
+
+        # Barra de status no rodapé (como no smart_album): separador de 1px + mensagem atual
+        barra_status = ttk.Frame(self.root)
+        barra_status.pack(side="bottom", fill="x")
+        tk.Frame(barra_status, bg=tema.BORDA, height=1).pack(side="top", fill="x")
+        ttk.Label(barra_status, textvariable=self.status, anchor="w").pack(
+            side="left", fill="x", expand=True, padx=10, pady=3
+        )
+
         abas = ttk.Notebook(self.root)
         abas.pack(fill="both", expand=True)
 
-        principal = ttk.Frame(abas, padding=16)
+        principal = ttk.Frame(abas, padding=10)
         abas.add(principal, text="Capas (Lista e Gerar)")
 
-        quadro_fotos = ttk.Frame(abas, padding=12)
+        quadro_fotos = ttk.Frame(abas, padding=8)
         self.quadro_fotos = quadro_fotos
 
-        quadro_revisao = ttk.Frame(abas, padding=14)
+        quadro_revisao = ttk.Frame(abas, padding=10)
         abas.add(quadro_revisao, text="Revisão e Recorte")
         self.aba_fotos = AbaFotos(self, quadro_fotos, quadro_revisao)
 
@@ -824,7 +813,7 @@ class JanelaCapas:
         self.quadro_revisao = quadro_revisao
         abas.bind("<<NotebookTabChanged>>", self._aba_principal_mudou)
 
-        quadro_config = ttk.Frame(abas, padding=14)
+        quadro_config = ttk.Frame(abas, padding=10)
         abas.add(quadro_config, text="Configuração")
         self.quadro_config = quadro_config
         quadro_config.columnconfigure(0, weight=1)
@@ -833,7 +822,7 @@ class JanelaCapas:
 
         # ---------------- Grade de Topo na Aba Configuração: Sistema vs Automação/Atalhos ----------------
         painel_sistema = ttk.LabelFrame(
-            quadro_config, text="Preferências de Sistema & Limite de Hardware", padding=8
+            quadro_config, text="Computador e limite de uso", padding=8
         )
         painel_sistema.grid(row=0, column=0, sticky="nsew", padx=(0, 6), pady=(0, 8))
 
@@ -865,20 +854,22 @@ class JanelaCapas:
                 "85% (Turbo controlado)",
             ),
         )
-        self.combo_preset_hardware.pack(side="left", padx=(0, 8))
+        self.combo_preset_hardware.pack(side="left", padx=(0, 6))
         self.combo_preset_hardware.bind("<<ComboboxSelected>>", self._escolheu_preset_hardware)
-
-        ttk.Checkbutton(
-            linha_sys_1,
-            text="Impulsionar c/ GPU (OpenCL)",
-            variable=self.usar_gpu_opencl,
-            command=lambda: self._atualizar_resumo_hardware(salvar=True),
-        ).pack(side="left")
 
         linha_sys_2 = ttk.Frame(painel_sistema)
         linha_sys_2.pack(fill="x", pady=(6, 0))
         ttk.Checkbutton(
             linha_sys_2,
+            text="Impulsionar c/ GPU (OpenCL)",
+            variable=self.usar_gpu_opencl,
+            command=lambda: self._atualizar_resumo_hardware(salvar=True),
+        ).pack(side="left")
+
+        linha_sys_3 = ttk.Frame(painel_sistema)
+        linha_sys_3.pack(fill="x", pady=(4, 0))
+        ttk.Checkbutton(
+            linha_sys_3,
             text="Cópia leve local 1024px p/ analisar + Identificar Rostos 1º (Original só na escolhida)",
             variable=self.usar_copia_leve_local,
             command=lambda: self._atualizar_resumo_hardware(salvar=True),
@@ -887,11 +878,11 @@ class JanelaCapas:
         ttk.Label(
             painel_sistema,
             textvariable=self.resumo_hardware,
-            style="Dica.TLabel",
+            style="Fraco.TLabel",
         ).pack(anchor="w", pady=(4, 0))
 
         painel_automacao = ttk.LabelFrame(
-            quadro_config, text="Preferências de Automação & Configurações de Atalhos", padding=8
+            quadro_config, text="Automação e atalhos", padding=8
         )
         painel_automacao.grid(row=0, column=1, sticky="nsew", padx=(6, 0), pady=(0, 8))
 
@@ -913,7 +904,7 @@ class JanelaCapas:
         ttk.Label(
             painel_automacao,
             text="Atalhos ativos: [Teclas 1 a 7] Trocar entre as 7 fotos · [Enter] Aprovar e ir p/ próximo pendente · [Duplo-Clique] Editar Curso/Plano na tabela",
-            style="Dica.TLabel",
+            style="Fraco.TLabel",
             wraplength=580,
         ).pack(anchor="w", pady=(6, 0))
 
@@ -945,7 +936,7 @@ class JanelaCapas:
         self.botao_ler_fotos.pack(side="left", padx=(0, 6))
 
         self.botao_escolher_fotos = ttk.Button(
-            linha_rapida_1, text="Escolher Melhores Fotos (Subpastas)", style="Primario.TButton",
+            linha_rapida_1, text="Escolher Melhores Fotos (Subpastas)",
             command=self._escolher_melhores_fotos_subpastas,
         )
         self.botao_escolher_fotos.pack(side="left", padx=(0, 6))
@@ -957,31 +948,10 @@ class JanelaCapas:
         )
         self.botao_tela_7_melhores.pack(side="left", padx=(0, 10))
 
-        ttk.Label(linha_rapida_1, text="Curso p/ todos:").pack(side="left", padx=(4, 4))
-        self.campo_curso_todos = ttk.Combobox(
-            linha_rapida_1, textvariable=self.curso_todos, width=24, postcommand=self._listar_cursos_todos
-        )
-        self.campo_curso_todos.pack(side="left")
-        self.campo_curso_todos.bind("<Return>", lambda e: self._aplicar_curso_todos())
-        self.campo_curso_todos.bind("<<ComboboxSelected>>", lambda e: self._aplicar_curso_todos())
-        ttk.Button(
-            linha_rapida_1, text="Aplicar", command=self._aplicar_curso_todos
-        ).pack(side="left", padx=(4, 12))
-
-        ttk.Label(linha_rapida_1, text="Plano p/ todos:").pack(side="left", padx=(4, 4))
-        self.campo_plano_todos = ttk.Combobox(
-            linha_rapida_1, textvariable=self.plano_todos, width=22, postcommand=self._listar_planos)
-        self.campo_plano_todos.pack(side="left")
-        self.campo_plano_todos.bind("<Return>", lambda e: self._aplicar_plano_todos())
-        self.campo_plano_todos.bind("<<ComboboxSelected>>", lambda e: self._aplicar_plano_todos())
-        ttk.Button(
-            linha_rapida_1, text="Aplicar", command=self._aplicar_plano_todos
-        ).pack(side="left", padx=(4, 12))
-
         ttk.Button(
             linha_rapida_1, text="Ir para Revisão e Recorte ->",
             command=lambda: self.abas.select(self.quadro_revisao),
-        ).pack(side="left", padx=(4, 6))
+        ).pack(side="left", padx=(0, 6))
 
         ttk.Button(
             linha_rapida_1, text="Configuração",
@@ -992,6 +962,30 @@ class JanelaCapas:
             linha_rapida_1, text="Usar planilha / Opções avançadas",
             variable=self.mostrar_avancado, command=self._alternar_modo_avancado,
         ).pack(side="right")
+
+        linha_rapida_2 = ttk.Frame(topo_rapido)
+        linha_rapida_2.pack(fill="x", pady=(6, 0))
+
+        ttk.Label(linha_rapida_2, text="Curso p/ todos:").pack(side="left", padx=(0, 4))
+        self.campo_curso_todos = ttk.Combobox(
+            linha_rapida_2, textvariable=self.curso_todos, width=22, postcommand=self._listar_cursos_todos
+        )
+        self.campo_curso_todos.pack(side="left")
+        self.campo_curso_todos.bind("<Return>", lambda e: self._aplicar_curso_todos())
+        self.campo_curso_todos.bind("<<ComboboxSelected>>", lambda e: self._aplicar_curso_todos())
+        ttk.Button(
+            linha_rapida_2, text="Aplicar", command=self._aplicar_curso_todos
+        ).pack(side="left", padx=(4, 14))
+
+        ttk.Label(linha_rapida_2, text="Plano p/ todos:").pack(side="left", padx=(0, 4))
+        self.campo_plano_todos = ttk.Combobox(
+            linha_rapida_2, textvariable=self.plano_todos, width=20, postcommand=self._listar_planos)
+        self.campo_plano_todos.pack(side="left")
+        self.campo_plano_todos.bind("<Return>", lambda e: self._aplicar_plano_todos())
+        self.campo_plano_todos.bind("<<ComboboxSelected>>", lambda e: self._aplicar_plano_todos())
+        ttk.Button(
+            linha_rapida_2, text="Aplicar", command=self._aplicar_plano_todos
+        ).pack(side="left", padx=(4, 0))
 
         # ---------------- Painel Avançado (Oculto por padrão para não poluir) ----------------
 
@@ -1078,7 +1072,7 @@ class JanelaCapas:
         ttk.Label(botoes_colagem, text="Filtrar aluno:").pack(side="left", padx=(18, 4))
         ttk.Entry(botoes_colagem, textvariable=self.aluno, width=22).pack(side="left")
 
-        self.total_alunos = ttk.Label(botoes_colagem, text="")
+        self.total_alunos = ttk.Label(botoes_colagem, text="", style="Fraco.TLabel")
         self.total_alunos.pack(side="right")
 
         # ---------------- Filtros avançados (ocultos por padrão) ----------------
@@ -1108,10 +1102,10 @@ class JanelaCapas:
         # ---------------- Ações Principais (Limpas e Diretas) ----------------
 
         acoes = ttk.Frame(principal)
-        acoes.grid(row=3, column=0, sticky="we", pady=(10, 0))
+        acoes.grid(row=3, column=0, sticky="we", pady=(8, 0))
 
         self.botao_gerar = ttk.Button(
-            acoes, text="GERAR CAPAS NO PHOTOSHOP", style="Primario.TButton",
+            acoes, text="Gerar capas", style="Primario.TButton",
             command=lambda: self.executar(False),
         )
         self.botao_gerar.pack(side="left", padx=(0, 8))
@@ -1122,7 +1116,7 @@ class JanelaCapas:
         self.botao_recorte.pack(side="left", padx=(0, 8))
 
         self.botao_validar = ttk.Button(
-            acoes, text="Validar (sem Photoshop)", command=lambda: self.executar(True)
+            acoes, text="Validar (sem gerar)", command=lambda: self.executar(True)
         )
         self.botao_validar.pack(side="left", padx=(0, 8))
 
@@ -1154,8 +1148,6 @@ class JanelaCapas:
             self.quadro_avancado, text="Miniaturas", command=self._abrir_miniaturas
         )
 
-        ttk.Label(acoes, textvariable=self.status).pack(side="left", padx=12)
-
         # ---------------- Saída ----------------
 
         saida = ttk.LabelFrame(principal, text="Andamento / Saída", padding=6)
@@ -1164,12 +1156,27 @@ class JanelaCapas:
         saida.rowconfigure(0, weight=1)
 
         self.texto_saida = tk.Text(saida, height=9, wrap="word", state="disabled",
-                                   background=COR_FUNDO, foreground=COR_TEXTO)
+                                   background=COR_FUNDO, foreground=COR_TEXTO, font=tema.FONTE_MONO)
         self.texto_saida.grid(row=0, column=0, sticky="nsew")
 
         barra_saida = ttk.Scrollbar(saida, orient="vertical", command=self.texto_saida.yview)
         barra_saida.grid(row=0, column=1, sticky="ns")
         self.texto_saida.configure(yscrollcommand=barra_saida.set)
+
+        for botao, texto_dica in (
+            (self.botao_ler_fotos, "Lê as fotos da pasta e monta a lista de capas, sem precisar de planilha."),
+            (self.botao_escolher_fotos, "Analisa as subpastas e escolhe sozinho as melhores fotos de cada formando."),
+            (self.botao_tela_7_melhores, "Abre uma tela para você escolher 1 foto entre as 7 melhores de cada formando."),
+            (self.botao_gerar, "Gera as capas com a lista e as fotos recortadas. Usa o PhotoCraft; se ele não conseguir, usa o Photoshop."),
+            (self.botao_recorte, "Recorta todas as fotos no tamanho de cada capa."),
+            (self.botao_validar, "Confere a lista e as fotos sem gerar nenhuma capa."),
+            (self.botao_parar, "Interrompe o que está rodando agora."),
+            (self.botao_relatorio, "Abre o relatório da última geração."),
+            (self.botao_colar, "Cola alunos copiados do Excel na lista."),
+            (self.botao_carregar, "Recarrega a tabela a partir da lista colada ou da planilha."),
+            (self.botao_limpar, "Apaga a lista de alunos desta tela (não apaga fotos)."),
+        ):
+            tema.dica(botao, texto_dica)
 
         self._atualizar_origem()
 
@@ -1464,7 +1471,7 @@ class JanelaCapas:
             except Exception as e:
                 erro = str(e)
                 alunos = None
-            self.root.after(0, lambda: self._fotos_lidas(alunos, erro, info_cache))
+            _after_seguro(self.root, 0, lambda: self._fotos_lidas(alunos, erro, info_cache))
 
         threading.Thread(target=trabalho, daemon=True).start()
 
@@ -1481,6 +1488,8 @@ class JanelaCapas:
             self.status.set("Fotos lidas, mas a planilha escolhida continua valendo.")
             return
 
+        if getattr(self, "sessao_organizador", None):
+            alunos = [a for a in alunos if self.na_sessao(a.get("nome", ""))]
         self.origem.set("fotos")
         self._atualizar_origem()
         self.plano_todos_aplicado = ""
@@ -1502,7 +1511,44 @@ class JanelaCapas:
             texto += "  " + erro
         self.status.set(texto)
 
-    def _escolher_melhores_fotos_subpastas(self):
+    def receber_pedido_organizador(self, caminho_pedido):
+        """
+        Pedido vindo do Organizador (botão "Capas: melhores fotos do Drive"): preenche a lista com
+        NOME/CURSO/PLANO dos alunos e separa as melhores fotos nas pastas do Drive de cada um.
+        """
+        try:
+            pedido = json.loads(Path(caminho_pedido).read_text(encoding="utf-8"))
+        except Exception as e:
+            self.status.set("Não consegui ler o pedido do Organizador: " + str(e))
+            return
+        alunos = [a for a in (pedido.get("alunos") or []) if a.get("nome") and a.get("pasta")]
+        if not alunos:
+            self.status.set("O pedido do Organizador veio sem alunos com pasta no Drive.")
+            return
+        # Sessão do Organizador: as telas (Revisão e 7 melhores) mostram SÓ estes alunos — a pasta FOTO e
+        # opcoes_por_foto.json ainda têm os alunos de sessões antigas, que se misturavam com os novos.
+        rf_s = modulo_recorte()
+        self.sessao_organizador = {rf_s.chave(rf_s.limpar_tamanho_do_nome(a["nome"])) for a in alunos}
+        self._preencher_texto([
+            {"nome": a["nome"], "curso": a.get("curso") or "", "plano": a.get("plano") or "Prime Book 30X20"}
+            for a in alunos
+        ])
+        self._escrever(f"Pedido do Organizador: {len(alunos)} aluno(s) — melhores fotos nas pastas do Drive de cada um.\n")
+        for a in alunos:
+            self._escrever(f"   {a['nome']} ({a.get('plano') or '-'}) -> {a['pasta']}\n")
+        for falta in pedido.get("sem_pasta") or []:
+            self._escrever(f"   SEM PASTA NO DRIVE: {falta}\n")
+        self.root.after(300, lambda: self._escolher_melhores_fotos_subpastas(formandos=alunos))
+
+    def na_sessao(self, nome):
+        """False só para aluno de fora do pedido do Organizador (quando o CAPAZ foi aberto por ele)."""
+        sessao = getattr(self, "sessao_organizador", None)
+        if not sessao:
+            return True
+        rf = modulo_recorte()
+        return rf.chave(rf.limpar_tamanho_do_nome(nome)) in sessao
+
+    def _escolher_melhores_fotos_subpastas(self, formandos=None):
         """Abre uma pasta com as subpastas de cada formando, escolhe a melhor foto conforme o plano e copia p/ FOTO."""
 
         from tkinter import filedialog
@@ -1512,14 +1558,17 @@ class JanelaCapas:
             return
 
         rf = modulo_recorte()
-        bruto = rf.ler_config_bruto()
-        pasta_inicial = bruto.get("subpastas_fotos_dir") or bruto.get("photos_dir") or str(PASTA)
-        pasta = filedialog.askdirectory(
-            title="Escolha a pasta principal com as subpastas dos formandos",
-            initialdir=pasta_inicial if Path(pasta_inicial).is_dir() else str(PASTA),
-        )
-        if not pasta:
-            return
+        if formandos:
+            pasta = ""
+        else:
+            bruto = rf.ler_config_bruto()
+            pasta_inicial = bruto.get("subpastas_fotos_dir") or bruto.get("photos_dir") or str(PASTA)
+            pasta = filedialog.askdirectory(
+                title="Escolha a pasta principal com as subpastas dos formandos",
+                initialdir=pasta_inicial if Path(pasta_inicial).is_dir() else str(PASTA),
+            )
+            if not pasta:
+                return
 
         limite_pct = max(25, min(85, int(round(self.limite_cpu_pct.get() or 60))))
         usar_gpu = bool(self.usar_gpu_opencl.get())
@@ -1527,7 +1576,7 @@ class JanelaCapas:
 
         try:
             rf.gravar_config({
-                "subpastas_fotos_dir": pasta,
+                **({"subpastas_fotos_dir": pasta} if pasta else {}),
                 "hardware_limite_cpu_pct": limite_pct,
                 "hardware_usar_gpu_opencl": usar_gpu,
                 "usar_copia_leve_local": usar_proxy,
@@ -1538,7 +1587,8 @@ class JanelaCapas:
         self._escolhendo_fotos = True
         self.botao_escolher_fotos.configure(state="disabled")
         self.botao_ler_fotos.configure(state="disabled")
-        self._limpar_saida()
+        if not formandos:
+            self._limpar_saida()
 
         info_cache = (
             rf.verificar_cache_analise_subpastas(limite_cpu_pct=limite_pct, usar_gpu_opencl=usar_gpu)
@@ -1549,7 +1599,7 @@ class JanelaCapas:
         nucleos_usados = info_cache.get("nucleos_usados") or max(1, int(round(nucleos_totais * (limite_pct / 100.0))))
         nucleos_livres = max(0, nucleos_totais - nucleos_usados)
         modo_proxy_txt = (
-            "Cópia leve local (.cache_proxies_capaz ~45KB) p/ analisar + Original na escolhida"
+            "Cópia leve no TEMP (apagada em 7 dias) p/ analisar + Original na escolhida"
             if usar_proxy
             else "Leitura direta com DCT 1/8"
         )
@@ -1557,7 +1607,7 @@ class JanelaCapas:
             f"Iniciando seleção acelerada pelo seu hardware ({nucleos_usados}/{nucleos_totais} núcleos = {limite_pct}% · {nucleos_livres} livres p/ não travar"
             + (" + GPU OpenCL" if usar_gpu else "")
             + " · Prioridade Baixa) em: "
-            + pasta + "\n"
+            + (pasta or f"pastas do Drive de {len(formandos)} aluno(s)") + "\n"
         )
         self._escrever(f"Modo de leitura da pasta: {modo_proxy_txt}\n")
         if info_cache.get("existe"):
@@ -1577,7 +1627,7 @@ class JanelaCapas:
         berlim_modo = self.berlim.get().strip() or "Ambos"
 
         def progresso(atual, total, msg):
-            self.root.after(0, lambda: self.status.set(f"[{atual}/{total}] {msg}"))
+            _after_seguro(self.root, 0, lambda: self.status.set(f"[{atual}/{total}] {msg}"))
 
         def trabalho():
             erro = None
@@ -1598,11 +1648,12 @@ class JanelaCapas:
                     limite_cpu_pct=limite_pct,
                     usar_gpu_opencl=usar_gpu,
                     usar_copia_leve_local=usar_proxy,
+                    formandos=formandos,
                 )
             except Exception as e:
                 erro = str(e)
             tempo_seg = time.perf_counter() - t0
-            self.root.after(0, lambda: self._melhores_fotos_prontas(relatorio, erro, tempo_seg))
+            _after_seguro(self.root, 0, lambda: self._melhores_fotos_prontas(relatorio, erro, tempo_seg))
 
         threading.Thread(target=trabalho, daemon=True).start()
 
@@ -1671,6 +1722,7 @@ class JanelaCapas:
             self.ler_fotos()
 
         if hasattr(self, "aba_fotos"):
+            self.aba_fotos._conhecer_gravacoes_proprias()
             self.aba_fotos.atualizar_lista(silencioso=True)
             self.aba_fotos.agendar_revisao()
 
@@ -1718,12 +1770,17 @@ class JanelaCapas:
                 pass
 
         jan = tk.Toplevel(self.root)
+        jan.withdraw()
         self._janela_7_melhores = jan
-        jan.title("Escolher 1 entre as 7 Melhores Fotos — Seleção Rápida por Orientação")
-        jan.geometry("1420x820")
-        jan.minsize(1120, 680)
-        jan.configure(background=COR_FUNDO)
+        jan.title("Escolher 1 entre as 7 melhores fotos")
+        jan.configure(background=COR_SUPERFICIE)
         jan.transient(self.root)
+        tema.criar_cabecalho_janela(
+            jan, "Escolher 1 entre as 7 melhores fotos",
+            "Clique na foto ou aperte as teclas 1 a 7 para escolher. Enter ou Esc fecha a tela.",
+        )
+        corpo_jan = ttk.Frame(jan)
+        corpo_jan.pack(side="top", fill="both", expand=True)
 
         def _montar_registros(mapa_opcoes):
             regs = []
@@ -1736,6 +1793,14 @@ class JanelaCapas:
                 ][:7]
                 if not cands:
                     continue
+                por_pasta = {
+                    str(rot): [c for c in (lista or []) if isinstance(c, dict) and c.get("caminho")][:7]
+                    for rot, lista in (dados_op.get("candidatas_por_pasta") or {}).items()
+                }
+                por_pasta = {rot: lista for rot, lista in por_pasta.items() if lista}
+                if len(por_pasta) < 2:
+                    por_pasta = {}
+                por_pasta = juntar_ousadas(dados_op, por_pasta)
                 regs.append({
                     "chave_op": chave_op,
                     "nome": dados_op.get("nome") or chave_op.split("|")[0],
@@ -1743,17 +1808,30 @@ class JanelaCapas:
                     "escolhida": str(dados_op.get("escolhida") or cands[0].get("caminho") or ""),
                     "aviso_revisao": str(dados_op.get("aviso_revisao") or ""),
                     "candidatas": cands,
+                    "por_pasta": por_pasta,
                 })
             regs.sort(key=lambda r: (rf.chave(r["nome"]), r["tamanho"]))
             return regs
 
-        registros = _montar_registros(opcoes_todas)
+        registros = [r for r in _montar_registros(opcoes_todas) if self.na_sessao(r["nome"])]
+        # opcoes_por_foto.json guarda as opções de TODAS as sessões antigas: mostra só os alunos da lista
+        # atual (pedido de 18/11/2026: eram 240 na tela para fazer só 79). Lista vazia: mostra todos.
+        if not getattr(self, "sessao_organizador", None):
+            try:
+                nomes_lista = {
+                    rf.chave(rf.limpar_tamanho_do_nome(a.get("nome") or ""))
+                    for a in (self.carregar() or []) if a.get("nome")
+                }
+            except Exception:
+                nomes_lista = set()
+            if nomes_lista:
+                registros = [r for r in registros if rf.chave(rf.limpar_tamanho_do_nome(r["nome"])) in nomes_lista]
 
-        jan.columnconfigure(1, weight=1)
-        jan.rowconfigure(0, weight=1)
+        corpo_jan.columnconfigure(1, weight=1)
+        corpo_jan.rowconfigure(0, weight=1)
 
         # ---------------- COLUNA ESQUERDA: Lista de Formandos ----------------
-        painel_esq = ttk.Frame(jan, padding=12)
+        painel_esq = ttk.Frame(corpo_jan, padding=10)
         painel_esq.grid(row=0, column=0, sticky="nsew")
         painel_esq.rowconfigure(2, weight=1)
         painel_esq.columnconfigure(0, weight=1)
@@ -1782,7 +1860,6 @@ class JanelaCapas:
             columns=("nome", "tam", "atual"),
             show="headings",
             selectmode="browse",
-            width=32,
         )
         arvore.heading("nome", text="Formando")
         arvore.heading("tam", text="Tam.")
@@ -1790,7 +1867,7 @@ class JanelaCapas:
         arvore.column("nome", width=165, anchor="w")
         arvore.column("tam", width=54, anchor="center")
         arvore.column("atual", width=95, anchor="w")
-        arvore.tag_configure("trocada", foreground=COR_DESTAQUE)
+        arvore.tag_configure("trocada", foreground=COR_TEXTO_FORTE)
         arvore.tag_configure("aviso", foreground=COR_AMARELO)
         arvore.grid(row=0, column=0, sticky="nsew")
 
@@ -1808,7 +1885,7 @@ class JanelaCapas:
         modo_miniatura_var = tk.StringVar(value="recorte")
         quadro_modo = ttk.Frame(painel_esq)
         quadro_modo.grid(row=4, column=0, sticky="we", pady=(2, 6))
-        ttk.Label(quadro_modo, text="Ver:", style="Dica.TLabel").pack(side="left")
+        ttk.Label(quadro_modo, text="Ver:", style="Fraco.TLabel").pack(side="left")
         ttk.Radiobutton(
             quadro_modo,
             text="Recorte da Capa",
@@ -1830,12 +1907,12 @@ class JanelaCapas:
         nav_botoes.columnconfigure(1, weight=1)
 
         # ---------------- COLUNA DIREITA: Grade Visual das 7 Melhores Fotos ----------------
-        painel_dir = ttk.Frame(jan, padding=12)
+        painel_dir = ttk.Frame(corpo_jan, padding=10)
         painel_dir.grid(row=0, column=1, sticky="nsew")
         painel_dir.columnconfigure(0, weight=1)
         painel_dir.rowconfigure(1, weight=1)
 
-        cabecalho = tk.Frame(painel_dir, background=COR_SUPERFICIE, padx=14, pady=10, highlightthickness=1, highlightbackground=COR_BORDA)
+        cabecalho = tk.Frame(painel_dir, background=COR_SUPERFICIE, padx=12, pady=8, highlightthickness=1, highlightbackground=COR_BORDA)
         cabecalho.grid(row=0, column=0, sticky="we", pady=(0, 10))
         cabecalho.columnconfigure(0, weight=1)
 
@@ -1848,7 +1925,7 @@ class JanelaCapas:
         tk.Label(
             cabecalho,
             textvariable=titulo_aluno_var,
-            font=("Segoe UI", 13, "bold"),
+            font=tema.FONTE_TITULO,
             background=COR_SUPERFICIE,
             foreground=COR_TEXTO,
             anchor="w",
@@ -1857,11 +1934,17 @@ class JanelaCapas:
         tk.Label(
             cabecalho,
             textvariable=subtitulo_aluno_var,
-            font=("Segoe UI", 9),
+            font=tema.FONTE,
             background=COR_SUPERFICIE,
-            foreground=COR_DESTAQUE,
+            foreground=COR_TEXTO,
             anchor="w",
-        ).grid(row=1, column=0, sticky="w", pady=(2, 0))
+            justify="left",
+            wraplength=520,
+        ).grid(row=1, column=0, sticky="we", pady=(2, 0))
+
+        # Formando com várias pastas: um botão por pasta (as 7 melhores de cada uma)
+        barra_pastas = tk.Frame(cabecalho, background=COR_SUPERFICIE)
+        barra_pastas.grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
         botoes_cab = ttk.Frame(cabecalho)
         botoes_cab.grid(row=0, column=1, rowspan=2, sticky="e", padx=(12, 0))
@@ -1888,12 +1971,12 @@ class JanelaCapas:
         tk.Label(
             rodape,
             textvariable=status_escolha_var,
-            font=("Segoe UI", 9, "bold"),
+            font=tema.FONTE_FORTE,
             background=COR_SUPERFICIE,
-            foreground=COR_VERDE,
+            foreground=COR_TEXTO,
             anchor="w",
         ).pack(side="left", fill="x", expand=True)
-        ttk.Button(rodape, text="Concluir e Fechar (Esc)", style="Primario.TButton", command=jan.destroy).pack(side="right")
+        ttk.Button(rodape, text="Concluir e fechar (Enter)", style="Primario.TButton", command=jan.destroy).pack(side="right")
 
         placeholder_pil = Image.new("RGB", (210, 155), (35, 39, 47))
         placeholder_tk = ImageTk.PhotoImage(placeholder_pil)
@@ -1904,7 +1987,47 @@ class JanelaCapas:
             "imagens_tk": [placeholder_tk],
             "token_render": 0,
             "populando": False,
+            "pasta_por_reg": {},   # chave_op -> pasta escolhida ("" = melhores de todas)
+            "thumbs": {},          # (caminho, tam, modo) -> PhotoImage já pronta (não pisca ao voltar)
+            "analisando": False,
         }
+
+        def _cands_visiveis(reg):
+            pasta = estado_tela["pasta_por_reg"].get(reg["chave_op"], "")
+            if pasta and pasta in (reg.get("por_pasta") or {}):
+                return reg["por_pasta"][pasta][:7]
+            return reg["candidatas"][:7]
+
+        def _trocar_pasta(reg, pasta):
+            estado_tela["pasta_por_reg"][reg["chave_op"]] = pasta
+            _renderizar_formando_atual()
+
+        def _montar_barra_pastas(reg):
+            for w in barra_pastas.winfo_children():
+                w.destroy()
+            por_pasta = (reg or {}).get("por_pasta") or {}
+            if not por_pasta:
+                return
+            atual = estado_tela["pasta_por_reg"].get(reg["chave_op"], "")
+            tk.Label(
+                barra_pastas, text="Ver:", font=tema.FONTE_FORTE,
+                background=COR_SUPERFICIE, foreground=COR_TEXTO,
+            ).pack(side="left", padx=(0, 6))
+            for rotulo, pasta in [(ROTULO_BOAS, "")] + [(f"{p} ({len(l)})", p) for p, l in por_pasta.items()]:
+                ativo = pasta == atual
+                tk.Button(
+                    barra_pastas,
+                    text=rotulo,
+                    font=tema.FONTE_FORTE if ativo else tema.FONTE,
+                    background=tema.DESTAQUE_ESCURO if ativo else COR_CAMPO,
+                    foreground=COR_TEXTO_FORTE if ativo else COR_TEXTO,
+                    activebackground=tema.DESTAQUE_ESCURO,
+                    relief="flat",
+                    padx=10,
+                    pady=2,
+                    cursor="hand2",
+                    command=lambda r=reg, pp=pasta: _trocar_pasta(r, pp),
+                ).pack(side="left", padx=(0, 4))
 
         def _selecionar_pasta_subpastas_daqui():
             from tkinter import filedialog
@@ -1917,22 +2040,51 @@ class JanelaCapas:
             )
             if not nova_pasta:
                 return
-            status_escolha_var.set("Analisando as subpastas escolhidas... aguarde um instante.")
-            jan.update_idletasks()
+            if estado_tela["analisando"]:
+                return
+            estado_tela["analisando"] = True
+            status_escolha_var.set("Analisando as pastas e copiando as 7 melhores para o PC... aguarde.")
+            alunos_planos = list(self.carregar())
+            plano_padrao = self.plano_todos.get().strip() or "Prime Book 30X20"
+            curso_padrao = self.curso_todos.get().strip()
+            berlim_modo = self.berlim.get().strip() or "Ambos"
+
+            def _analisar_bg():
+                erro_bg = None
+                try:
+                    rf.gravar_config({"subpastas_fotos_dir": nova_pasta})
+                    cfg_novo = rf.carregar_config()
+                    rf.escolher_melhores_fotos_subpastas(
+                        nova_pasta,
+                        cfg_novo,
+                        calib=calib,
+                        alunos_planos=alunos_planos,
+                        plano_padrao=plano_padrao,
+                        curso_padrao=curso_padrao,
+                        berlim_modo=berlim_modo,
+                    )
+                except Exception as e_bg:
+                    erro_bg = e_bg
+                try:
+                    _after_seguro(jan, 0, lambda: _analise_terminou(erro_bg))
+                except Exception:
+                    estado_tela["analisando"] = False
+
+            threading.Thread(target=_analisar_bg, daemon=True).start()
+
+        def _analise_terminou(erro_bg):
+            estado_tela["analisando"] = False
+            if not jan.winfo_exists():
+                return
+            if erro_bg is not None:
+                status_escolha_var.set("✕ Erro ao ler subpastas: " + str(erro_bg))
+                return
+            nova_pasta = rf.ler_config_bruto().get("subpastas_fotos_dir") or ""
             try:
-                rf.gravar_config({"subpastas_fotos_dir": nova_pasta})
-                cfg_novo = rf.carregar_config()
-                rf.escolher_melhores_fotos_subpastas(
-                    nova_pasta,
-                    cfg_novo,
-                    calib=calib,
-                    alunos_planos=list(self.carregar()),
-                    plano_padrao=self.plano_todos.get().strip() or "Prime Book 30X20",
-                    curso_padrao=self.curso_todos.get().strip(),
-                    berlim_modo=self.berlim.get().strip() or "Ambos",
-                )
                 novas_op = rf.ler_opcoes_foto()
                 registros.clear()
+                # Escolheu outra pasta à mão: a sessão do Organizador acabou, mostra o que ela escolheu.
+                self.sessao_organizador = None
                 registros.extend(_montar_registros(novas_op))
                 titulo_esq_var.set(f"Formandos ({len(registros)})")
                 estado_tela["iid_atual"] = None
@@ -1943,7 +2095,7 @@ class JanelaCapas:
                     self.aba_fotos.agendar_revisao(200)
                 status_escolha_var.set(f"✓ {len(registros)} formando(s) carregado(s) da pasta {Path(nova_pasta).name}!")
             except Exception as e:
-                status_escolha_var.set("Erro ao ler subpastas: " + str(e))
+                status_escolha_var.set("✕ Erro ao ler subpastas: " + str(e))
 
         def _texto_escolhida_curto(reg):
             cands = reg["candidatas"]
@@ -1951,6 +2103,10 @@ class JanelaCapas:
             for idx_c, c in enumerate(cands, 1):
                 if str(c.get("caminho")) == esc:
                     return f"#{idx_c} ({c.get('nota', 0):.0f}pts)"
+            for pasta, lista in (reg.get("por_pasta") or {}).items():
+                for idx_c, c in enumerate(lista, 1):
+                    if str(c.get("caminho")) == esc:
+                        return f"{pasta[:10]} #{idx_c}"
             return "#1"
 
         def _popular_arvore():
@@ -2031,7 +2187,7 @@ class JanelaCapas:
             reg = estado_tela["reg_por_iid"].get(iid) if iid else None
             if not reg:
                 return
-            cands = reg["candidatas"]
+            cands = _cands_visiveis(reg)
             if indice_0 < 0 or indice_0 >= len(cands):
                 return
             cand = cands[indice_0]
@@ -2042,7 +2198,7 @@ class JanelaCapas:
             try:
                 destino = rf.trocar_foto_por_opcao(reg["nome"], reg["tamanho"], caminho_orig, cfg)
             except Exception as e:
-                status_escolha_var.set("Erro ao trocar foto: " + str(e))
+                status_escolha_var.set("✕ Erro ao trocar foto: " + str(e))
                 return
 
             reg["escolhida"] = str(caminho_orig)
@@ -2050,7 +2206,7 @@ class JanelaCapas:
                 cand.get("aviso_qualidade", "") if not cand.get("aprovada_qualidade", True) else ""
             )
             txt_esc = _texto_escolhida_curto(reg)
-            tag = "trocada" if indice_0 > 0 else ("aviso" if reg.get("aviso_revisao") else "")
+            tag = "trocada" if not txt_esc.startswith("#1 ") else ("aviso" if reg.get("aviso_revisao") else "")
             if arvore.exists(iid):
                 arvore.set(iid, "atual", txt_esc)
                 arvore.item(iid, tags=(tag,) if tag else ())
@@ -2062,7 +2218,7 @@ class JanelaCapas:
             # Sincroniza com a aba Revisão e Recorte em segundo plano
             if hasattr(self, "aba_fotos"):
                 try:
-                    self.aba_fotos._conhecer_arquivo("fotos", cfg["fotos"])
+                    self.aba_fotos._conhecer_gravacoes_proprias()
                     self.aba_fotos._cache_recorte_revisao.clear()
                     if self.aba_fotos.arquivo and self.aba_fotos.arquivo.resolve() == Path(destino).resolve():
                         self.aba_fotos.abrir(destino)
@@ -2101,16 +2257,16 @@ class JanelaCapas:
                 tk.Label(
                     aviso_vazio,
                     text="Nenhuma foto candidata encontrada para exibir nesta janela.",
-                    font=("Segoe UI", 12, "bold"),
+                    font=tema.FONTE_TITULO,
                     background=COR_SUPERFICIE,
                     foreground=COR_TEXTO,
                 ).pack(pady=(20, 8))
                 tk.Label(
                     aviso_vazio,
                     text="Escolha a pasta onde estão as subpastas de cada formando para separar automaticamente as 7 melhores fotos:",
-                    font=("Segoe UI", 10),
+                    font=tema.FONTE,
                     background=COR_SUPERFICIE,
-                    foreground=COR_SECUNDARIO,
+                    foreground=COR_TEXTO,
                 ).pack(pady=(0, 16))
                 ttk.Button(
                     aviso_vazio,
@@ -2120,12 +2276,17 @@ class JanelaCapas:
                 ).pack()
                 return
 
-            cands = reg["candidatas"][:7]
+            cands = _cands_visiveis(reg)
             escolhida_cam = str(reg.get("escolhida") or "")
             tam = reg["tamanho"]
             modo_vis = modo_miniatura_var.get()
+            _montar_barra_pastas(reg)
+            pasta_vista = estado_tela["pasta_por_reg"].get(reg["chave_op"], "")
 
-            titulo_aluno_var.set(f"{reg['nome']}   —   Capa {tam}   ({len(cands)} opção(ões) disponível(is))")
+            titulo_aluno_var.set(
+                f"{reg['nome']}   —   Capa {tam}   ({len(cands)} opção(ões)"
+                + (f" da pasta {pasta_vista})" if pasta_vista else " disponível(is))")
+            )
             subtitulo_aluno_var.set(
                 "Separadas por Orientação Ideal + 1 Rosto + Encaixe no Molde  |  "
                 "Clique no cartão da foto desejada ou pressione as teclas 1 a 7"
@@ -2142,7 +2303,7 @@ class JanelaCapas:
                 eh_escolhida = str(cand.get("caminho") or "") == escolhida_cam
                 orient_ideal = bool(cand.get("orientacao_ideal", True))
 
-                cor_borda_card = COR_VERDE if eh_escolhida else (COR_DESTAQUE if idx_c == 0 else COR_BORDA)
+                cor_borda_card = tema.DESTAQUE if eh_escolhida else (tema.MULTI_SEL if idx_c == 0 else tema.BORDA)
                 esp_borda = 2 if eh_escolhida else 1
 
                 card = tk.Frame(
@@ -2167,11 +2328,11 @@ class JanelaCapas:
                     if eh_escolhida
                     else (f"1ª RECOMENDADA" if idx_c == 0 else f"{idx_c + 1}ª OPÇÃO")
                 )
-                cor_pos = COR_VERDE if eh_escolhida else (COR_DESTAQUE if idx_c == 0 else COR_TEXTO)
+                cor_pos = COR_TEXTO_FORTE if eh_escolhida else COR_TEXTO
                 tk.Label(
                     topo_c,
                     text=txt_pos,
-                    font=("Segoe UI", 9, "bold"),
+                    font=tema.FONTE_FORTE,
                     background=COR_SUPERFICIE,
                     foreground=cor_pos,
                 ).pack(side="left")
@@ -2181,50 +2342,56 @@ class JanelaCapas:
                 tk.Label(
                     topo_c,
                     text=txt_orient,
-                    font=("Segoe UI", 8, "bold"),
+                    font=tema.FONTE_FORTE,
                     background=COR_SUPERFICIE,
                     foreground=cor_orient,
                 ).pack(side="right")
 
                 # Área da Miniatura (clicável para escolher em 1 clique, com placeholder fixo 210x155)
+                thumb_pronta = estado_tela["thumbs"].get((str(cand.get("caminho") or ""), tam, modo_vis))
                 lbl_img = tk.Label(
                     card,
-                    image=placeholder_tk,
-                    text="Carregando foto...",
+                    image=thumb_pronta or placeholder_tk,
+                    text="" if thumb_pronta else "Carregando foto...",
                     compound="center",
-                    font=("Segoe UI", 8),
+                    font=tema.FONTE,
                     background=COR_CAMPO,
                     foreground=COR_SECUNDARIO,
                     cursor="hand2",
                 )
                 lbl_img.grid(row=1, column=0, sticky="nsew", pady=(5, 5))
                 lbl_img.bind("<Button-1>", lambda e, i=idx_c: _escolher_candidata_indice(i))
-                labels_imagem.append((idx_c, cand, lbl_img))
+                if not thumb_pronta:
+                    labels_imagem.append((idx_c, cand, lbl_img))
 
-                # Nome do arquivo + Nota e Indicadores C/N/B
+                # Nome do arquivo + Nota e Indicadores C/N/B em 2 linhas p/ caber sem cortar
                 c_pct = int(round(float(cand.get("contraste_score", 75))))
                 n_pct = int(round(float(cand.get("nitidez_score") or min(100.0, float(cand.get("nitidez", 120)) / 1.8))))
                 b_pct = int(round(float(cand.get("brilho_score", 85))))
+                nome_arq = str(cand.get("nome_arquivo", "") or "")
+                if len(nome_arq) > 26:
+                    nome_arq = nome_arq[:24] + "…"
                 info_txt = (
-                    f"{cand.get('nome_arquivo', '')}  ·  {cand.get('nota', 0):.1f} pts  ·  "
-                    f"C:{c_pct}% N:{n_pct}% B:{b_pct}%"
+                    f"{nome_arq}\n"
+                    f"{cand.get('nota', 0):.1f} pts  ·  C:{c_pct}% N:{n_pct}% B:{b_pct}%"
                 )
                 tk.Label(
                     card,
                     text=info_txt,
-                    font=("Segoe UI", 8, "bold"),
+                    font=tema.FONTE_FORTE,
                     background=COR_SUPERFICIE,
                     foreground=COR_TEXTO,
                     anchor="w",
+                    justify="left",
                 ).grid(row=2, column=0, sticky="we")
 
                 resumo_curto = str(cand.get("resumo") or "")
-                if len(resumo_curto) > 48:
-                    resumo_curto = resumo_curto[:46] + "..."
+                if len(resumo_curto) > 34:
+                    resumo_curto = resumo_curto[:32] + "…"
                 tk.Label(
                     card,
                     text=resumo_curto,
-                    font=("Segoe UI", 8),
+                    font=tema.FONTE,
                     background=COR_SUPERFICIE,
                     foreground=COR_SECUNDARIO,
                     anchor="w",
@@ -2238,7 +2405,7 @@ class JanelaCapas:
                 btn_card = ttk.Button(
                     card,
                     text=txt_btn,
-                    style="Primario.TButton" if (eh_escolhida or idx_c == 0) else "TButton",
+                    style="TButton",
                     command=lambda i=idx_c: _escolher_candidata_indice(i),
                 )
                 btn_card.grid(row=4, column=0, sticky="we")
@@ -2263,16 +2430,18 @@ class JanelaCapas:
                         im_pil = None
 
                     if estado_tela["token_render"] == meu_token:
-                        def _aplicar_img(widget=lbl_w, pil_im=im_pil):
+                        def _aplicar_img(widget=lbl_w, pil_im=im_pil, ch_t=(str(cand.get("caminho") or ""), tam, modo_vis)):
                             if estado_tela["token_render"] != meu_token or not widget.winfo_exists():
                                 return
                             if pil_im is not None:
                                 tk_im = ImageTk.PhotoImage(pil_im)
-                                estado_tela["imagens_tk"].append(tk_im)
+                                if len(estado_tela["thumbs"]) > 400:
+                                    estado_tela["thumbs"].clear()
+                                estado_tela["thumbs"][ch_t] = tk_im
                                 widget.configure(image=tk_im, text="")
                             else:
                                 widget.configure(text="Foto não encontrada")
-                        jan.after(0, _aplicar_img)
+                        _after_seguro(jan, 0, _aplicar_img)
 
             threading.Thread(target=_carregar_miniaturas_bg, daemon=True).start()
 
@@ -2307,8 +2476,13 @@ class JanelaCapas:
         jan.bind("<Left>", lambda e: None if isinstance(e.widget, tk.Entry) else _ir_para_vizinho(-1))
         jan.bind("<Right>", lambda e: None if isinstance(e.widget, tk.Entry) else _ir_para_vizinho(1))
         jan.bind("<Escape>", lambda e: jan.destroy())
+        jan.bind("<Return>", lambda e: None if isinstance(e.widget, (tk.Entry, ttk.Entry, ttk.Button, tk.Button)) else jan.destroy())
 
         _popular_arvore()
+        tema.configurar_janela_secundaria(
+            jan, self.root, chave="sete_melhores", largura=1340, altura=780,
+            min_largura=960, min_altura=620,
+        )
 
     def _preencher_texto(self, alunos, curso=""):
 
@@ -2744,10 +2918,10 @@ class JanelaCapas:
 
         for bruto in iter(processo.stdout.readline, b""):
             linha = bruto.decode("utf-8", errors="replace")
-            self.root.after(0, self._escrever, linha)
+            _after_seguro(self.root, 0, self._escrever, linha)
 
         codigo = processo.wait()
-        self.root.after(0, self._finalizar, codigo)
+        _after_seguro(self.root, 0, self._finalizar, codigo)
 
     def _finalizar(self, codigo):
 
@@ -2823,7 +2997,7 @@ class JanelaCapas:
         if not messagebox.askyesno(
             "Parar agora",
             "Encerrar o processo imediatamente?\n\n"
-            "A capa que está sendo feita agora pode ficar incompleta (e aberta no Photoshop)."
+            "A capa que está sendo feita agora pode ficar incompleta (e aberta no PhotoCraft ou no Photoshop)."
             if gerando_capas else "Encerrar o processo imediatamente?",
         ):
             return
@@ -3125,15 +3299,15 @@ class AbaFotos:
             self.lista.column(col, width=largura, anchor="w", stretch=(col == "arquivo"))
         self.lista.tag_configure(SITUACAO_RECORTAR, foreground=COR_LARANJA)
         self.lista.tag_configure(SITUACAO_MANUAL, foreground=COR_VERDE)
-        self.lista.tag_configure(SITUACAO_SEM_ROSTO, foreground=COR_VERMELHO)
-        self.lista.tag_configure(SITUACAO_BAIXA, foreground=COR_VERMELHO)
+        self.lista.tag_configure(SITUACAO_SEM_ROSTO, foreground=COR_TEXTO, background=tema.ERRO_FUNDO)
+        self.lista.tag_configure(SITUACAO_BAIXA, foreground=COR_TEXTO, background=tema.ERRO_FUNDO)
         self.lista.grid(row=2, column=0, sticky="nsew")
         barra = ttk.Scrollbar(esquerda, orient="vertical", command=self.lista.yview)
         barra.grid(row=2, column=1, sticky="ns")
         self.lista.configure(yscrollcommand=barra.set)
         self.lista.bind("<<TreeviewSelect>>", lambda e: self._abrir_selecionada())
 
-        self.total = ttk.Label(esquerda, text="", style="Dica.TLabel")
+        self.total = ttk.Label(esquerda, text="", style="Fraco.TLabel")
         self.total.grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
         # Widgets internos de compatibilidade mantidos no quadro oculto
@@ -3201,9 +3375,9 @@ class AbaFotos:
         for coluna, titulo, largura in (("nome", "Aluno", 210), ("capa", "Capa", 54), ("situacao", "Status", 110)):
             self.lista_alunos.heading(coluna, text=titulo)
             self.lista_alunos.column(coluna, width=largura, anchor="w")
-        self.lista_alunos.tag_configure("nome_reduzido", background="#36352b", foreground=COR_AMARELO)
-        self.lista_alunos.tag_configure("nome_estoura", background="#3b2a30", foreground="#e3a3aa")
-        self.lista_alunos.tag_configure("nome_ajustado", foreground=COR_AZUL)
+        self.lista_alunos.tag_configure("nome_reduzido", background=tema.ALERTA_FUNDO, foreground=COR_AMARELO)
+        self.lista_alunos.tag_configure("nome_estoura", background=tema.ERRO_FUNDO, foreground=COR_TEXTO)
+        self.lista_alunos.tag_configure("nome_ajustado", foreground=COR_TEXTO_FORTE)
         self.lista_alunos.tag_configure("aluno_aprovado", foreground=COR_VERDE)
         self.lista_alunos.grid(row=1, column=0, sticky="nsew")
         barra_alunos = ttk.Scrollbar(quadro_alunos, orient="vertical", command=self.lista_alunos.yview)
@@ -3221,15 +3395,18 @@ class AbaFotos:
         topo_curso = ttk.LabelFrame(painel, text="Curso desta Capa (ao escolher, já grava na lista principal)", padding=6)
         topo_curso.grid(row=0, column=0, columnspan=2, sticky="we", pady=(0, 6))
 
-        ttk.Label(topo_curso, textvariable=self.curso_revisao_nome, font=("Segoe UI Semibold", 11)).pack(side="left", padx=(0, 8))
+        linha_curso_1 = ttk.Frame(topo_curso)
+        linha_curso_1.pack(fill="x")
+
+        ttk.Label(linha_curso_1, textvariable=self.curso_revisao_nome, font=tema.FONTE_TITULO).pack(side="left", padx=(0, 8))
         self.amostra_cor_revisao = tk.Canvas(
-            topo_curso, width=26, height=18, background=COR_CAMPO, highlightthickness=1,
+            linha_curso_1, width=26, height=18, background=COR_CAMPO, highlightthickness=1,
             highlightbackground=COR_BORDA,
         )
-        self.amostra_cor_revisao.pack(side="left", padx=(0, 10))
+        self.amostra_cor_revisao.pack(side="left", padx=(0, 8))
 
         self.combo_curso_direto = ttk.Combobox(
-            topo_curso, textvariable=self.curso_para_foto, width=28,
+            linha_curso_1, textvariable=self.curso_para_foto, width=24,
             postcommand=lambda: self.combo_curso_direto.configure(values=self.cursos_disponiveis),
         )
         self.combo_curso_direto.pack(side="left", padx=(0, 6))
@@ -3237,33 +3414,78 @@ class AbaFotos:
         self.combo_curso_direto.bind("<Return>", lambda e: self._definir_curso_direto())
 
         ttk.Button(
-            topo_curso, text="Gravar Curso", command=self._definir_curso_direto
+            linha_curso_1, text="Gravar Curso", command=self._definir_curso_direto
         ).pack(side="left", padx=(0, 6))
 
         ttk.Button(
-            topo_curso, text="Aplicar nos Sem Curso", command=self._aplicar_curso_sem_curso
-        ).pack(side="left", padx=(0, 6))
+            linha_curso_1, text="Aplicar nos Sem Curso", command=self._aplicar_curso_sem_curso
+        ).pack(side="left")
+
+        linha_curso_2 = ttk.Frame(topo_curso)
+        linha_curso_2.pack(fill="x", pady=(5, 0))
 
         ttk.Button(
-            topo_curso,
+            linha_curso_2,
             text="✦ Editar Foto / Realismo IA (Ctrl+E)",
             command=self.abrir_editor_photoshop,
         ).pack(side="left", padx=(0, 6))
 
+        btn_auto_ia = ttk.Menubutton(linha_curso_2, text="🤖 Auto IA ▾")
+        menu_auto_ia = tk.Menu(btn_auto_ia, tearoff=0)
+        menu_auto_ia.add_command(
+            label="🤖 Auto IA nesta foto — Leve (40%)",
+            command=lambda: self._executar_auto_ia_ui(escopo="atual", nivel="leve"),
+        )
+        menu_auto_ia.add_command(
+            label="🤖 Auto IA nesta foto — Médio (Ideal, 70%)",
+            command=lambda: self._executar_auto_ia_ui(escopo="atual", nivel="medio"),
+        )
+        menu_auto_ia.add_command(
+            label="🤖 Auto IA nesta foto — Pesado (100%)",
+            command=lambda: self._executar_auto_ia_ui(escopo="atual", nivel="pesado"),
+        )
+        menu_auto_ia.add_separator()
+        menu_auto_ia.add_command(
+            label="🤖 Auto IA em TODAS as fotos — Leve",
+            command=lambda: self._executar_auto_ia_ui(escopo="todas", nivel="leve"),
+        )
+        menu_auto_ia.add_command(
+            label="🤖 Auto IA em TODAS as fotos — Médio (Ideal)",
+            command=lambda: self._executar_auto_ia_ui(escopo="todas", nivel="medio"),
+        )
+        menu_auto_ia.add_command(
+            label="🤖 Auto IA em TODAS as fotos — Pesado",
+            command=lambda: self._executar_auto_ia_ui(escopo="todas", nivel="pesado"),
+        )
+        menu_auto_ia.add_separator()
+        menu_auto_ia.add_command(
+            label="↺ Remover Auto IA desta foto",
+            command=lambda: self._executar_auto_ia_ui(escopo="atual", nivel="remover"),
+        )
+        menu_auto_ia.add_command(
+            label="↺ Remover Auto IA de TODAS as fotos",
+            command=lambda: self._executar_auto_ia_ui(escopo="todas", nivel="remover"),
+        )
+        menu_auto_ia.add_separator()
+        menu_auto_ia.add_command(
+            label="📂 Abrir pasta do Repertório de Edição",
+            command=self._abrir_pasta_repertorio_ia,
+        )
+        menu_auto_ia.add_command(
+            label="🔒 Treinar e Criptografar Repertório (.enc)",
+            command=self._treinar_criptografar_repertorio_ia,
+        )
+        btn_auto_ia.configure(menu=menu_auto_ia)
+        btn_auto_ia.pack(side="left", padx=(0, 6))
+
         ttk.Button(
-            topo_curso,
+            linha_curso_2,
             text="✓ Aprovar e Ir p/ Próximo Pendente (Enter)",
             style="Primario.TButton",
             command=self.aprovar_e_proximo_pendente,
         ).pack(side="left", padx=(0, 8))
 
-        ttk.Checkbutton(
-            topo_curso,
-            text="Travar no aluno atual (sem troca auto)",
-            variable=self.trava_aluno_revisao,
-        ).pack(side="right")
-
-        ttk.Label(painel, textvariable=self.curso_revisao_cor, style="Dica.TLabel").grid(
+        ttk.Label(painel, textvariable=self.curso_revisao_cor, style="Fraco.TLabel").grid(
             row=1, column=0, sticky="w", pady=(0, 4))
 
         imagens = ttk.LabelFrame(painel, text="Prévia Grande da Capa (Estabilizada em Memória)", padding=4)
@@ -3284,7 +3506,7 @@ class AbaFotos:
             padding=4,
         )
         self.quadro_grid_7_fotos.grid(row=3, column=0, columnspan=2, sticky="we", pady=(6, 0))
-        self._placeholder_grid_7_tk = ImageTk.PhotoImage(Image.new("RGB", (96, 72), (35, 39, 47)))
+        self._placeholder_grid_7_tk = ImageTk.PhotoImage(Image.new("RGB", (76, 57), (35, 39, 47)))
         self._imagens_grid_7_tk = [None] * 7
         self._token_thumbs_grid_7 = 0
         self._botoes_grid_7 = []
@@ -3295,13 +3517,16 @@ class AbaFotos:
                 image=self._placeholder_grid_7_tk,
                 compound="top",
                 text=f"#{idx_g + 1}\n--\nC:-- N:-- B:--",
-                font=("Consolas", 8),
+                font=tema.FONTE_MONO,
                 background=COR_CAMPO,
                 foreground=COR_TEXTO,
-                activebackground=COR_DESTAQUE,
-                activeforeground="#0F172A",
-                relief="solid",
-                bd=1,
+                activebackground=tema.DESTAQUE_ESCURO,
+                activeforeground=COR_TEXTO_FORTE,
+                highlightthickness=1,
+                highlightbackground=tema.BORDA,
+                highlightcolor=tema.DESTAQUE,
+                relief="flat",
+                bd=0,
                 padx=3,
                 pady=3,
                 cursor="hand2",
@@ -3310,12 +3535,16 @@ class AbaFotos:
             )
             btn_card.grid(row=0, column=idx_g, sticky="nsew", padx=2, pady=1)
             self._botoes_grid_7.append(btn_card)
+        # Formando com várias pastas: escolher de qual pasta ver as 7 melhores
+        self._barra_pastas_grid_7 = tk.Frame(self.quadro_grid_7_fotos, background=COR_FUNDO)
+        self._barra_pastas_grid_7.grid(row=1, column=0, columnspan=7, sticky="w", pady=(3, 0))
+        self._pasta_grid_7 = {}
 
         quadro_nome = ttk.LabelFrame(painel, text="Nome nesta capa", padding=6)
         quadro_nome.grid(row=4, column=0, columnspan=2, sticky="we", pady=(6, 0))
         quadro_nome.columnconfigure(1, weight=1)
         ttk.Label(quadro_nome, textvariable=self.nome_revisao_titulo,
-                  font=("Segoe UI Semibold", 10)).grid(row=0, column=0, columnspan=6, sticky="w")
+                  font=tema.FONTE_TITULO).grid(row=0, column=0, columnspan=6, sticky="w")
         ttk.Label(quadro_nome, text="Cortar depois de:").grid(row=1, column=0, sticky="w", pady=(4, 0))
         self.combo_corte_nome = ttk.Combobox(quadro_nome, textvariable=self.corte_nome, state="disabled")
         self.combo_corte_nome.grid(row=1, column=1, columnspan=5, sticky="we", padx=(6, 0), pady=(4, 0))
@@ -3332,7 +3561,7 @@ class AbaFotos:
             quadro_nome, text="Automático", command=self._ajuste_nome_automatico, state="disabled")
         self.botao_nome_auto.grid(row=2, column=4, padx=(12, 0), pady=(4, 0))
         self.botao_nome_salvar = ttk.Button(
-            quadro_nome, text="Salvar Nome", style="Primario.TButton", command=self._salvar_ajuste_nome, state="disabled")
+            quadro_nome, text="Salvar Nome", command=self._salvar_ajuste_nome, state="disabled")
         self.botao_nome_salvar.grid(row=2, column=5, padx=(6, 0), pady=(4, 0))
         ttk.Label(quadro_nome, textvariable=self.status_nome, wraplength=540).grid(
             row=3, column=0, columnspan=6, sticky="w", pady=(4, 0))
@@ -3345,18 +3574,28 @@ class AbaFotos:
         ttk.Button(acoes, text="Refazer prévia do PSD", command=self._excluir_previa_revisao).pack(
             side="left", padx=6)
         ttk.Button(acoes, text="Ocultar da revisão", command=self._excluir_da_revisao).pack(side="left")
-        ttk.Label(painel, textvariable=self.status_revisao, wraplength=560, style="Dica.TLabel").grid(
+        ttk.Checkbutton(
+            acoes,
+            text="Travar no aluno atual (sem troca auto)",
+            variable=self.trava_aluno_revisao,
+        ).pack(side="right")
+        ttk.Label(painel, textvariable=self.status_revisao, wraplength=560).grid(
             row=6, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
         # ---------------- Coluna Direita (PEQUENA): Recorte Compacto da Foto ----------------
 
-        quadro_recorte = ttk.LabelFrame(
-            corpo, text="Recorte da Foto (arraste / rodinha)", padding=6
+        quadro_recorte_ext = ttk.LabelFrame(
+            corpo, text="Recorte da Foto (arraste / rodinha)", padding=4
         )
-        quadro_recorte.grid(row=0, column=2, rowspan=2, sticky="ns")
+        quadro_recorte_ext.grid(row=0, column=2, rowspan=2, sticky="ns")
+        if callable(getattr(tema, "criar_corpo_rolavel", None)):
+            quadro_recorte, _, _canvas_recorte = tema.criar_corpo_rolavel(quadro_recorte_ext, padding=4)
+            _canvas_recorte.configure(width=278)
+        else:
+            quadro_recorte = quadro_recorte_ext
 
         self.tela = tk.Canvas(
-            quadro_recorte, width=260, height=250, background=COR_FUNDO,
+            quadro_recorte, width=255, height=215, background=tema.FUNDO,
             highlightthickness=0, cursor="fleur",
         )
         self.tela.pack(fill="x")
@@ -3404,7 +3643,7 @@ class AbaFotos:
         self.botao_aprovar_pendente = ttk.Button(
             acoes_foto,
             text="✓ Aprovar e Próximo Pendente (Enter)",
-            style="Primario.TButton",
+            style="TButton",
             command=self.aprovar_e_proximo_pendente,
         )
         self.botao_aprovar_pendente.pack(fill="x")
@@ -3421,6 +3660,19 @@ class AbaFotos:
             acoes_foto, text="Restaurar Foto Original", command=self.restaurar
         )
         self.botao_restaurar.pack(fill="x", pady=(4, 0))
+        for botao, texto_dica in (
+            (self.botao_editar_photoshop, "Abre o Estúdio de realismo (IA) para melhorar a foto atual."),
+            (self.botao_aprovar_pendente, "Aprova esta capa e abre a próxima que ainda está pendente."),
+            (self.botao_salvar, "Grava o recorte desta foto e continua nela."),
+            (self.botao_salvar_prox, "Grava o recorte desta foto e vai para a próxima."),
+            (self.botao_restaurar, "Volta para a foto original, sem edição."),
+            (self.botao_nome_salvar, "Grava o ajuste do nome nesta capa."),
+            (self.botao_nome_auto, "Calcula sozinho o melhor corte e tamanho do nome."),
+            (self.botoes_editor[0], "Procura o rosto e enquadra o recorte sozinho."),
+            (self.botoes_editor[1], "Centraliza o recorte no rosto."),
+            (self.botoes_editor[2], "Desfaz o último ajuste do recorte (Ctrl+Z)."),
+        ):
+            tema.dica(botao, texto_dica)
         self.tela.bind("<Return>", lambda e: self.aprovar_e_proximo_pendente())
         self.tela.bind("<Control-e>", lambda e: self.abrir_editor_photoshop())
         self.root.bind("<Control-e>", lambda e: self.abrir_editor_photoshop() if self._revisao_visivel() else None)
@@ -3448,16 +3700,18 @@ class AbaFotos:
             ),
         )
         self.botao_abrir_tela_7.pack(fill="x", pady=(4, 0))
+        tema.dica(self.botao_trocar_opcao, "Troca a foto atual pela opção escolhida na lista.")
+        tema.dica(self.botao_abrir_tela_7, "Abre uma tela grande para escolher entre as 7 melhores fotos.")
 
-        ttk.Label(quadro_recorte, textvariable=self.foto_revisao_atual, style="Dica.TLabel", wraplength=250).pack(
+        ttk.Label(quadro_recorte, textvariable=self.foto_revisao_atual, style="Fraco.TLabel", wraplength=250).pack(
             anchor="w", pady=(8, 0)
         )
-        ttk.Label(quadro_recorte, textvariable=self.info, style="Dica.TLabel", justify="left", wraplength=250).pack(
+        ttk.Label(quadro_recorte, textvariable=self.info, style="Fraco.TLabel", justify="left", wraplength=250).pack(
             anchor="w", pady=(4, 0)
         )
         tk.Label(
-            quadro_recorte, textvariable=self.alerta, foreground=COR_VERMELHO,
-            background=COR_SUPERFICIE, justify="left", wraplength=250, anchor="w",
+            quadro_recorte, textvariable=self.alerta, foreground=COR_TEXTO,
+            background=COR_SUPERFICIE, font=tema.FONTE, justify="left", wraplength=250, anchor="w",
         ).pack(fill="x", pady=(2, 0))
 
 
@@ -3520,6 +3774,24 @@ class AbaFotos:
             else:
                 self._assinaturas[nome] = self._assinatura_arquivo(p)
 
+    def _conhecer_gravacoes_proprias(self):
+        """
+        A própria tela acabou de gravar (recorte, troca de foto, realismo, tamanho, config):
+        atualiza as assinaturas na hora para o vigia (a cada 2 s) NÃO achar que foi mudança
+        de fora e remontar a revisão inteira — era isso que fazia a tela de revisão piscar.
+        """
+        rf = self.rf
+        if rf is None or not self._assinaturas:
+            return
+        try:
+            self._conhecer_arquivo("manual", rf.MANUAL_FILE)
+            self._conhecer_arquivo("config", rf.CONFIG_FILE)
+            self._conhecer_arquivo("calibracao", rf.CALIBRACAO_FILE)
+            if self.cfg and self.cfg.get("fotos"):
+                self._conhecer_arquivo("fotos", self.cfg["fotos"])
+        except Exception:
+            pass
+
     def _vigiar_mudancas(self):
 
         rf = self.rf
@@ -3542,7 +3814,7 @@ class AbaFotos:
         def trabalho():
             novas = {nome: self._assinatura_arquivo(caminho) for nome, caminho in arquivos.items()}
             novas["fotos"] = self._assinatura_pasta(pasta)
-            self.root.after(0, self._mudancas_lidas, novas)
+            _after_seguro(self.root, 0, self._mudancas_lidas, novas)
 
         threading.Thread(target=trabalho, daemon=True).start()
 
@@ -3628,6 +3900,10 @@ class AbaFotos:
         caminho_planilha = self.janela.planilha.get().strip()
         excluidos = set(self._excluidos_revisao)
         plano_extras = self.janela.plano_todos_aplicado if origem != "arquivo" else ""
+        try:
+            berlim_modo = rf.chave(self.janela.berlim.get().strip() or "Ambos")
+        except Exception:
+            berlim_modo = "ambos"
         self._revisao_carregando = True
         self.status_revisao.set("Lendo cursos, fotos e brasões...")
 
@@ -3712,11 +3988,21 @@ class AbaFotos:
                         "nome": nome,
                         "curso": curso,
                         "foto": foto,
-                        "foto_20x20": foto_20x20,
                         "erro": erro_foto,
                         "tamanho_foto": tamanho_foto,
                         "tamanho_capa": tamanho_capa,
                     })
+                    # Plano com 24X34 + 20X20: o 20X20 vira uma linha própria na revisão, para
+                    # editar recorte, nome e foto de cada tamanho separado.
+                    if tamanho_capa == "24X34" and "24x34" not in berlim_modo:
+                        entradas.append({
+                            "nome": nome,
+                            "curso": curso,
+                            "foto": foto_20x20,
+                            "erro": None if foto_20x20 else erro_foto,
+                            "tamanho_foto": "20X20",
+                            "tamanho_capa": "20X20",
+                        })
 
                 mapa_lista_extra = rf.mapa_tamanhos_da_lista(registros) if hasattr(rf, "mapa_tamanhos_da_lista") else {}
                 for foto in fotos:
@@ -3812,8 +4098,8 @@ class AbaFotos:
 
                 for tamanho in sorted(tamanhos_usados):
                     if rf.ler_previa_capa(tamanho) is None:
-                        self.root.after(0, self.status_revisao.set,
-                                        "Montando a base da capa " + tamanho + " a partir do PSD (cerca de 1 minuto)...")
+                        _after_seguro(self.root, 0, self.status_revisao.set,
+                                      "Montando a base da capa " + tamanho + " a partir do PSD (cerca de 1 minuto)...")
                         try:
                             rf.gerar_previa_capa(cfg, [tamanho])
                         except Exception as e:
@@ -3874,7 +4160,8 @@ class AbaFotos:
                     except Exception as e:
                         grupo["avisos"].append("Prévia indisponível: " + str(e))
 
-                self.root.after(
+                _after_seguro(
+                    self.root,
                     0,
                     self._revisao_pronta,
                     grupos,
@@ -3885,7 +4172,7 @@ class AbaFotos:
                     presets_por_tamanho,
                 )
             except Exception as e:
-                self.root.after(0, self._revisao_pronta, {}, [str(e)], {}, {}, {}, {})
+                _after_seguro(self.root, 0, self._revisao_pronta, {}, [str(e)], {}, {}, {}, {})
 
         threading.Thread(target=trabalho, daemon=True).start()
 
@@ -4187,6 +4474,16 @@ class AbaFotos:
         self.nome_revisao_titulo.set("Selecione um aluno na lista para ajustar o nome.")
         self.status_nome.set("")
 
+    def _imagem_padrao_previa(self, tamanho, tamanho_px):
+        """Prévia de quem está sem foto: a mesma imagem padrão do gerador (a capa dessa pessoa é ignorada)."""
+        try:
+            from PIL import ImageOps
+            caminho = modulo_automacao().foto_padrao(tamanho)
+            with Image.open(caminho) as im:
+                return ImageOps.fit(im.convert("RGB"), tamanho_px, Image.BILINEAR)
+        except Exception:
+            return Image.new("RGB", tamanho_px, "#808080")
+
     def _preencher_controles_nome(self, entrada):
 
         rf = self.rf
@@ -4194,6 +4491,8 @@ class AbaFotos:
         layout = rf.calcular_layout_nome(entrada["tamanho_capa"], entrada["nome"], ajuste)
         palavras = rf.palavras_nome(entrada["nome"])
         opcoes = [" ".join(palavras[:i]) + "   |   " + " ".join(palavras[i:]) for i in range(1, len(palavras))]
+        if len(palavras) >= 2:  # última opção: o nome inteiro no 1º texto (o automático usa em nome curto)
+            opcoes.append(" ".join(palavras) + "   |   (tudo no 1º texto)")
         self._preenchendo_nome = True
         self.combo_corte_nome.configure(values=opcoes, state="readonly" if opcoes else "disabled")
         if opcoes:
@@ -4303,10 +4602,10 @@ class AbaFotos:
                                 self._cache_recorte_revisao.clear()
                             self._cache_recorte_revisao[ch_rec] = recortada
                 else:
-                    recortada = Image.new("RGB", (400, 600), "#808080")
+                    recortada = self._imagem_padrao_previa(entrada["tamanho_foto"], (400, 600))
 
                 # Para pacotes 24X34 (Berlim), também prepara a 2ª prévia (20X20) com a foto especificada para 20X20
-                if tamanho == "24X34":
+                if tamanho == "24X34" and entrada.get("foto_20x20"):
                     cor_20 = grupo.get("cor")
                     if simbolo:
                         ch_p20 = ("20X20", simbolo, tuple(cor_20) if cor_20 else None)
@@ -4342,10 +4641,11 @@ class AbaFotos:
                             if ch_rec_20 and recortada_20x20 is not None:
                                 self._cache_recorte_revisao[ch_rec_20] = recortada_20x20
                     else:
-                        recortada_20x20 = Image.new("RGB", (400, 447), "#808080")
+                        recortada_20x20 = self._imagem_padrao_previa("20X20", (400, 447))
             except Exception as e:
                 erro = e
-            self.root.after(
+            _after_seguro(
+                self.root,
                 0,
                 self._capa_aluno_pronta,
                 token_atual,
@@ -4551,7 +4851,7 @@ class AbaFotos:
             self._agendar_previa()
         self.status_revisao.set(
             "Nome de " + entrada["nome"] + " salvo para a capa " + tamanho
-            + (": o Photoshop vai usar este corte e tamanho." if ajuste else ": volta ao automático."))
+            + (": a capa vai usar este corte e tamanho." if ajuste else ": volta ao automático."))
 
     def _ajuste_nome_automatico(self):
 
@@ -4781,26 +5081,32 @@ class AbaFotos:
         tk = self.tk
         ttk = self.ttk
         janela = tk.Toplevel(self.root)
+        janela.withdraw()
         janela.title("Trocar curso")
+        janela.configure(background=COR_SUPERFICIE)
         janela.transient(self.root)
-        janela.resizable(False, False)
-        janela.columnconfigure(0, weight=1)
+        tema.criar_cabecalho_janela(
+            janela, "Trocar curso", "Escolha o curso que vale só para esta foto. Enter troca, Esc cancela.",
+        )
+        corpo = ttk.Frame(janela, padding=12)
+        corpo.pack(side="top", fill="both", expand=True)
+        corpo.columnconfigure(0, weight=1)
 
-        ttk.Label(janela, text=entrada["nome"], style="Titulo.TLabel").grid(
-            row=0, column=0, columnspan=3, sticky="w", padx=14, pady=(14, 0))
-        ttk.Label(janela, text="Foto: " + arquivo.name + "   |   Curso atual: " + (entrada.get("curso") or "nenhum"),
-                  style="Dica.TLabel").grid(row=1, column=0, columnspan=3, sticky="w", padx=14)
+        ttk.Label(corpo, text=entrada["nome"], style="Titulo.TLabel").grid(
+            row=0, column=0, columnspan=3, sticky="w")
+        ttk.Label(corpo, text="Foto: " + arquivo.name + "   |   Curso atual: " + (entrada.get("curso") or "nenhum"),
+                  style="Fraco.TLabel").grid(row=1, column=0, columnspan=3, sticky="w")
         if eh_amostra:
             ttk.Label(
-                janela, foreground=COR_AMARELO, wraplength=420, justify="left",
-                text="Nenhum aluno selecionado: esta é a foto de amostra do curso. "
+                corpo, wraplength=420, justify="left",
+                text="⚠ Nenhum aluno selecionado: esta é a foto de amostra do curso. "
                      "Para trocar outra pessoa, feche e selecione o aluno na lista de baixo.",
-            ).grid(row=2, column=0, columnspan=3, sticky="w", padx=14, pady=(6, 0))
+            ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
         curso = tk.StringVar(value=entrada.get("curso") or "")
         combo = ttk.Combobox(
-            janela, textvariable=curso, state="readonly", values=self.cursos_disponiveis, width=48,
+            corpo, textvariable=curso, state="readonly", values=self.cursos_disponiveis, width=48,
         )
-        combo.grid(row=3, column=0, columnspan=3, sticky="we", padx=14, pady=(10, 0))
+        combo.grid(row=3, column=0, columnspan=3, sticky="we", pady=(10, 0))
         combo.focus_set()
 
         def atribuir():
@@ -4818,13 +5124,18 @@ class AbaFotos:
             if self._remover_curso_arquivo(arquivo):
                 janela.destroy()
 
-        ttk.Button(janela, text="Trocar", style="Primario.TButton", command=atribuir).grid(
-            row=4, column=0, sticky="w", padx=14, pady=14)
-        ttk.Button(janela, text="Voltar ao curso da lista", command=remover).grid(
-            row=4, column=1, sticky="w", pady=14)
-        ttk.Button(janela, text="Cancelar", command=janela.destroy).grid(
-            row=4, column=2, sticky="e", padx=14, pady=14)
+        ttk.Button(corpo, text="Trocar curso", style="Primario.TButton", command=atribuir).grid(
+            row=4, column=0, sticky="w", pady=12)
+        ttk.Button(corpo, text="Voltar ao curso da lista", command=remover).grid(
+            row=4, column=1, sticky="w", padx=(8, 0), pady=12)
+        ttk.Button(corpo, text="Cancelar", command=janela.destroy).grid(
+            row=4, column=2, sticky="e", padx=(8, 0), pady=12)
         janela.bind("<Escape>", lambda evento: janela.destroy())
+        janela.bind("<Return>", lambda evento: atribuir())
+        tema.configurar_janela_secundaria(
+            janela, self.root, chave="trocar_curso", largura=520, altura=280,
+            min_largura=420, min_altura=240,
+        )
 
     def _salvar_curso_foto(self, arquivo, curso=None):
 
@@ -4906,9 +5217,9 @@ class AbaFotos:
                         situacoes[f.name] = SITUACAO_MANUAL if f.stem in manual else SITUACAO_MOLDE
                     else:
                         situacoes[f.name] = SITUACAO_RECORTAR
-                self.root.after(0, self._lista_pronta, fotos, situacoes, None, silencioso)
+                _after_seguro(self.root, 0, self._lista_pronta, fotos, situacoes, None, silencioso)
             except Exception as e:
-                self.root.after(0, self._lista_pronta, [], {}, e, silencioso)
+                _after_seguro(self.root, 0, self._lista_pronta, [], {}, e, silencioso)
 
         threading.Thread(target=trabalho, daemon=True).start()
 
@@ -4919,6 +5230,11 @@ class AbaFotos:
             return
 
         antigas = {k: v for k, v in self.situacoes.items() if v in (SITUACAO_SEM_ROSTO, SITUACAO_BAIXA)}
+        if getattr(self.janela, "sessao_organizador", None):
+            fora = [f for f in fotos if not self.janela.na_sessao(f.stem)]
+            fotos = [f for f in fotos if self.janela.na_sessao(f.stem)]
+            if fora and not silencioso:
+                self.status.set(f"{len(fora)} foto(s) de outros alunos na pasta FOTO ficaram de fora (sessão do Organizador).")
         self.fotos = fotos
         self.situacoes = situacoes
         for nome, sit in antigas.items():
@@ -5080,9 +5396,9 @@ class AbaFotos:
                     if fator < 1.0:
                         reduzida = reduzida.resize((round(tam_orig[0] * fator), round(tam_orig[1] * fator)), Image.BILINEAR)
                 rosto = rf.detectar_rosto_cache(origem) if hasattr(rf, "detectar_rosto_cache") else rf.detectar_rosto(reduzida)
-                self.root.after(0, self._foto_aberta, arquivo, origem, fonte, tam_orig, reduzida, fator, rosto, tam, capa_alvo, calib, None)
+                _after_seguro(self.root, 0, self._foto_aberta, arquivo, origem, fonte, tam_orig, reduzida, fator, rosto, tam, capa_alvo, calib, None)
             except Exception as e:
-                self.root.after(0, self._foto_aberta, arquivo, None, None, None, None, 1.0, None, tam, capa_alvo, calib, e)
+                _after_seguro(self.root, 0, self._foto_aberta, arquivo, None, None, None, None, 1.0, None, tam, capa_alvo, calib, e)
 
         threading.Thread(target=trabalho, daemon=True).start()
 
@@ -5170,6 +5486,7 @@ class AbaFotos:
                     text=f"#{idx_b + 1}\n--\nC:-- N:-- B:--",
                     state="disabled",
                     background=COR_CAMPO,
+                    highlightbackground=tema.BORDA,
                 )
             return
 
@@ -5182,6 +5499,35 @@ class AbaFotos:
             dados_op = rf.ler_opcoes_foto().get(chave_op)
 
         candidatas = (dados_op or {}).get("candidatas") or []
+        por_pasta = {
+            str(k): [c for c in (v or []) if isinstance(c, dict) and c.get("caminho")][:7]
+            for k, v in ((dados_op or {}).get("candidatas_por_pasta") or {}).items()
+        }
+        por_pasta = {k: v for k, v in por_pasta.items() if v}
+        if len(por_pasta) < 2:
+            por_pasta = {}
+        por_pasta = juntar_ousadas(dados_op, por_pasta)
+        chave_pasta = f"{nome_aluno}|{tam}"
+        pasta_vista = self._pasta_grid_7.get(chave_pasta, "") if hasattr(self, "_pasta_grid_7") else ""
+        if pasta_vista and pasta_vista in por_pasta:
+            candidatas = por_pasta[pasta_vista]
+        barra_p = getattr(self, "_barra_pastas_grid_7", None)
+        if barra_p is not None:
+            import tkinter as tk
+            for w in barra_p.winfo_children():
+                w.destroy()
+            if por_pasta:
+                tk.Label(barra_p, text="Ver:", font=tema.FONTE_FORTE,
+                         background=COR_FUNDO, foreground=COR_TEXTO).pack(side="left", padx=(0, 4))
+                for rotulo, pasta in [(ROTULO_BOAS, "")] + [(f"{k} ({len(v)})", k) for k, v in por_pasta.items()]:
+                    ativo = pasta == pasta_vista
+                    tk.Button(
+                        barra_p, text=rotulo, font=tema.FONTE_FORTE if ativo else tema.FONTE,
+                        background=tema.DESTAQUE_ESCURO if ativo else COR_CAMPO,
+                        foreground=COR_TEXTO_FORTE if ativo else COR_TEXTO,
+                        relief="flat", padx=6, pady=1, cursor="hand2",
+                        command=lambda pp=pasta, n=nome_aluno, t=tam: self._ver_pasta_grid_7(n, t, pp),
+                    ).pack(side="left", padx=(0, 3))
         if not candidatas:
             self.opcao_foto_var.set("Clique em 'Escolher Melhores Fotos'")
             self.combo_opcoes_foto.configure(values=[], state="disabled")
@@ -5192,6 +5538,7 @@ class AbaFotos:
                     text=f"#{idx_b + 1}\n--\nC:-- N:-- B:--",
                     state="disabled",
                     background=COR_CAMPO,
+                    highlightbackground=tema.BORDA,
                 )
             return
 
@@ -5228,7 +5575,7 @@ class AbaFotos:
                 b_pct = int(round(float(c_item.get("brilho_score", 85))))
                 qtd_p = int(c_item.get("qtd_pessoas") or 1)
                 tag_rosto = "1Rosto✓" if qtd_p == 1 else f"{qtd_p}Pess!"
-                orient_curta = "Vert✓" if c_item.get("orientacao_ideal") else str(c_item.get("orientacao", ""))[:4]
+                orient_curta = str(c_item.get("orientacao", ""))[:4] + ("✓" if c_item.get("orientacao_preferida", c_item.get("orientacao_ideal")) else "")
                 txt_card = (
                     f"{'★ ' if ativa else ''}#{idx_b + 1} · {tag_rosto} ({orient_curta})\n"
                     f"{str(c_item.get('nome_arquivo', ''))[:16]}\n"
@@ -5248,8 +5595,9 @@ class AbaFotos:
                     compound="top",
                     text=txt_card,
                     state="normal",
-                    background="#1e3a5f" if ativa else COR_CAMPO,
-                    foreground="#4ade80" if ativa else COR_TEXTO,
+                    background=tema.DESTAQUE_ESCURO if ativa else COR_CAMPO,
+                    foreground=COR_TEXTO_FORTE if ativa else COR_TEXTO,
+                    highlightbackground=tema.DESTAQUE if ativa else tema.BORDA,
                 )
             else:
                 btn.configure(
@@ -5258,6 +5606,7 @@ class AbaFotos:
                     text=f"#{idx_b + 1}\n--\nC:-- N:-- B:--",
                     state="disabled",
                     background=COR_CAMPO,
+                    highlightbackground=tema.BORDA,
                 )
 
         if tarefas_thumb:
@@ -5275,9 +5624,9 @@ class AbaFotos:
                             cfg_snap,
                             calib=calib_snap,
                             caixa_sugerida=cand_t.get("caixa"),
-                            lado_max=96,
+                            lado_max=76,
                             modo="recorte",
-                            tamanho_canvas=(96, 72),
+                            tamanho_canvas=(76, 57),
                         )
                     except Exception:
                         pil_t = None
@@ -5296,7 +5645,7 @@ class AbaFotos:
                             self._cache_thumbs_7_opcoes[chave_c] = tk_t
                             self._imagens_grid_7_tk[i_btn] = tk_t
                             b_w.configure(image=tk_t)
-                        self.root.after(0, _aplicar_thumb_g7)
+                        _after_seguro(self.root, 0, _aplicar_thumb_g7)
 
             threading.Thread(target=_carregar_thumbs_galeria_7_bg, daemon=True).start()
 
@@ -5304,6 +5653,10 @@ class AbaFotos:
         self.combo_opcoes_foto.current(indice_atual)
         self.botao_trocar_opcao.configure(state="normal")
         self._atualizar_info()
+
+    def _ver_pasta_grid_7(self, nome_aluno, tam, pasta):
+        self._pasta_grid_7[f"{nome_aluno}|{tam}"] = pasta
+        self._atualizar_opcoes_foto_aluno(nome_explicito=nome_aluno, tam_explicito=tam)
 
     def _trocar_por_opcao_indice(self, idx):
         """Troca em 1 clique diretamente pelo cartão da Galeria Fixa das 7 Fotos Sugeridas."""
@@ -5330,7 +5683,7 @@ class AbaFotos:
         tam = self.tam.get()
         try:
             destino = rf.trocar_foto_por_opcao(nome_aluno, tam, caminho_origem, self.cfg)
-            self._conhecer_arquivo("fotos", self.cfg["fotos"])
+            self._conhecer_gravacoes_proprias()
             self._cache_recorte_revisao.clear()
         except Exception as e:
             self.status_revisao.set("Não foi possível trocar pela foto candidata: " + str(e))
@@ -5443,7 +5796,7 @@ class AbaFotos:
         if "olhos_y" in calib:
             oy = t + h * calib["olhos_y"]
             tela.create_line(l, oy, r, oy, fill="#00d0ff", dash=(6, 4))
-            tela.create_text(l + 6, oy - 8, text="olhos", fill="#00d0ff", anchor="w", font=("Segoe UI", 8))
+            tela.create_text(l + 6, oy - 8, text="olhos", fill="#00d0ff", anchor="w", font=tema.FONTE)
 
         # rosto detectado
         if self.rosto:
@@ -5714,7 +6067,7 @@ class AbaFotos:
             elif simbolo and (capa, simbolo, rgb) not in self._presets_curso \
                     and not rf.preset_em_cache(capa, simbolo, rgb):
                 alertas.append("Clique em \"Gerar prévia da capa\" para ver a cor e os brasões de " + curso + ".")
-        self.alerta.set("\n".join(alertas))
+        self.alerta.set("\n".join("⚠ " + a for a in alertas))
 
     # --------------------------------------------------------
     # Preset do curso (cor + brasões) para a prévia "Na capa"
@@ -5769,7 +6122,7 @@ class AbaFotos:
                 presets = rf.gerar_presets_curso(capa, cursos_rgb)
             except Exception as e:
                 erro = e
-            self.root.after(0, self._presets_prontos, capa, cursos_rgb, presets, erro, chaves, ao_terminar)
+            _after_seguro(self.root, 0, self._presets_prontos, capa, cursos_rgb, presets, erro, chaves, ao_terminar)
 
         threading.Thread(target=trabalho, daemon=True).start()
 
@@ -5830,10 +6183,10 @@ class AbaFotos:
             except Exception as e:
                 erro = e
             if erro or not simbolo:
-                self.root.after(0, depois, erro)
-                self.root.after(0, self._agendar_previa)
+                _after_seguro(self.root, 0, depois, erro)
+                _after_seguro(self.root, 0, self._agendar_previa)
             else:
-                self.root.after(0, self._carregar_presets, capa, {simbolo: rgb}, depois)
+                _after_seguro(self.root, 0, self._carregar_presets, capa, {simbolo: rgb}, depois)
 
         threading.Thread(target=trabalho, daemon=True).start()
 
@@ -5872,6 +6225,7 @@ class AbaFotos:
             return
         self.rf.gravar_molde(tam, w, h)
         self._modulo()
+        self._conhecer_gravacoes_proprias()
         if self.fonte and self.caixa:
             self._definir_caixa(self.caixa)
         self.status.set("Tamanho " + tam + " gravado: " + str(w) + " x " + str(h) + " px.")
@@ -5928,9 +6282,9 @@ class AbaFotos:
             try:
                 destino = rf.aplicar_recorte(arquivo, caixa, tam, self.cfg, fonte)
                 rf.gravar_manual(arquivo, tam, caixa, tam_fonte)
-                self.root.after(0, self._salvo, arquivo, destino, proxima, None)
+                _after_seguro(self.root, 0, self._salvo, arquivo, destino, proxima, None)
             except Exception as e:
-                self.root.after(0, self._salvo, arquivo, None, proxima, e)
+                _after_seguro(self.root, 0, self._salvo, arquivo, None, proxima, e)
 
         threading.Thread(target=trabalho, daemon=True).start()
 
@@ -5939,6 +6293,7 @@ class AbaFotos:
         from tkinter import messagebox
 
         self._ocupar(False)
+        self._conhecer_gravacoes_proprias()
         if erro:
             messagebox.showerror("Gravar foto", "Não foi possível gravar:\n\n" + str(erro))
             self.status.set("Erro ao gravar " + arquivo.name)
@@ -5986,6 +6341,7 @@ class AbaFotos:
         except Exception as e:
             messagebox.showerror("Restaurar", str(e))
             return
+        self._conhecer_gravacoes_proprias()
         self.arquivo = None
         self.fonte = None
         self.status.set("Original restaurado: " + destino.name)
@@ -6010,13 +6366,100 @@ class AbaFotos:
 
         if not self.arquivo or not self.reduzida:
             messagebox.showinfo(
-                "Estúdio Photoshop & Realismo IA",
+                "Estúdio de realismo (IA)",
                 "Selecione primeiro um formando na lista da aba Revisão e Recorte para editar a foto.",
             )
             return
 
         rf = self._modulo()
         EstudioPhotoshopRealismoDialog(self, rf, self.arquivo, self.reduzida, self.caixa)
+
+    def _executar_auto_ia_ui(self, escopo="atual", nivel="medio"):
+        """Aplica ou remove Auto IA (3D LUT + cena + rosto) na foto atual ou em todas em segundo plano."""
+        from tkinter import messagebox
+
+        rf = self._modulo()
+        if escopo == "atual":
+            if not self.arquivo:
+                messagebox.showinfo("Auto IA", "Selecione uma foto primeiro.", parent=self.root)
+                return
+            alvos = [self.arquivo]
+        else:
+            alvos = list(self.fotos or [])
+            if not alvos:
+                messagebox.showinfo("Auto IA", "Nenhuma foto carregada na pasta.", parent=self.root)
+                return
+
+        def _worker():
+            try:
+                if nivel == "remover":
+                    for i, arq in enumerate(alvos, 1):
+                        rf.remover_auto_ia(arq)
+                        _after_seguro(self.root, 0, lambda idx=i, tot=len(alvos), nm=Path(arq).name: self.status_revisao.set(
+                            f"↺ Removendo Auto IA ({idx}/{tot}): {nm}..."
+                        ))
+                    msg_fim = f"↺ Auto IA removida de {len(alvos)} foto(s)."
+                else:
+                    def _cb(idx, tot, nm, resumo):
+                        _after_seguro(self.root, 0, lambda: self.status_revisao.set(
+                            f"🤖 Auto IA {nivel.upper()} ({idx}/{tot}): {nm} — {resumo}"
+                        ))
+                    ok, tot = rf.aplicar_auto_ia_lote(alvos, nivel=nivel, progresso_cb=_cb)
+                    msg_fim = f"🤖 Auto IA ({nivel}) aplicada em {ok}/{tot} foto(s)!"
+
+                def _fim():
+                    self._conhecer_gravacoes_proprias()
+                    self._agendar_previa()
+                    self.status_revisao.set(msg_fim)
+
+                _after_seguro(self.root, 0, _fim)
+            except Exception as e:
+                _after_seguro(self.root, 0, lambda err=str(e): messagebox.showerror("Auto IA", err, parent=self.root))
+
+        self.status_revisao.set(f"🤖 Processando Auto IA ({nivel}) em {len(alvos)} foto(s)...")
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _abrir_pasta_repertorio_ia(self):
+        import repertorio_edicao as rep
+        pasta = rep.preparar_pasta_repertorio()
+        os.startfile(str(pasta))
+
+    def _treinar_criptografar_repertorio_ia(self):
+        from tkinter import messagebox
+        import repertorio_edicao as rep
+
+        rep.preparar_pasta_repertorio()
+
+        def _worker():
+            try:
+                res = rep.compilar_e_criptografar(
+                    aviso=lambda m: _after_seguro(self.root, 0, lambda msg=m: self.status_revisao.set(f"🔒 Repertório: {msg}"))
+                )
+
+                def _fim():
+                    self.status_revisao.set(
+                        f"🔒 Repertório criptografado: {res['boas']} boas + {res['pares']} pares ({res['tamanho_kb']} KB)"
+                    )
+                    if messagebox.askyesno(
+                        "Repertório Criptografado",
+                        f"Arquivo gerado com sucesso (apenas dados numéricos):\n{res['arquivo']}\n\n"
+                        f"• Fotos boas: {res['boas']}\n"
+                        f"• Pares antes/depois: {res['pares']}\n"
+                        f"• Tamanho: {res['tamanho_kb']} KB\n\n"
+                        "Deseja apagar agora as fotos exemplo da pasta `repertorio_edicao`?",
+                        parent=self.root,
+                    ):
+                        apag = rep.limpar_fotos_repertorio()
+                        self.status_revisao.set(
+                            f"🔒 Repertório pronto ({res['tamanho_kb']} KB) · {apag} foto(s) exemplo removida(s)."
+                        )
+
+                _after_seguro(self.root, 0, _fim)
+            except Exception as e:
+                _after_seguro(self.root, 0, lambda err=str(e): messagebox.showerror("Repertório", err, parent=self.root))
+
+        self.status_revisao.set("🔒 Extraindo números e criptografando repertório...")
+        threading.Thread(target=_worker, daemon=True).start()
 
 
 class EstudioPhotoshopRealismoDialog:
@@ -6066,10 +6509,9 @@ class EstudioPhotoshopRealismoDialog:
         self.traco_atual = None
 
         self.top = tk.Toplevel(aba_fotos.root)
-        self.top.title(f"Estúdio Fotográfico & Realismo IA — {self.arquivo.name}")
-        self.top.geometry("1380x860")
-        self.top.minsize(1060, 680)
-        self.top.configure(background="#14171c")
+        self.top.withdraw()
+        self.top.title(f"Estúdio de realismo (IA) — {self.arquivo.name}")
+        self.top.configure(background=tema.PAINEL)
         self.top.transient(aba_fotos.root)
 
         self.ferramenta = tk.StringVar(value="mao")
@@ -6105,20 +6547,26 @@ class EstudioPhotoshopRealismoDialog:
         tk = self.tk
         ttk = self.ttk
 
+        tema.criar_cabecalho_janela(
+            self.top, "Estúdio de realismo (IA)",
+            f"{self.rf.nome_do_aluno(self.arquivo)} ({self.arquivo.name}): ajuste pele, nitidez e cor e compare antes e depois.",
+        )
+
         # Barra de topo
         topo = ttk.Frame(self.top, padding=(10, 8))
         topo.pack(fill="x")
-        ttk.Label(
-            topo,
-            text=f"Ps  Estúdio Fotográfico & Filtro de Realismo IA — {self.rf.nome_do_aluno(self.arquivo)} ({self.arquivo.name})",
-            font=("Segoe UI Semibold", 11),
-        ).pack(side="left")
 
-        ttk.Button(
-            topo, text="✓ Aplicar na Foto e Capa", style="Primario.TButton", command=self.aplicar_e_fechar
-        ).pack(side="right", padx=(6, 0))
-        ttk.Button(topo, text="Cancelar (Esc)", command=self.top.destroy).pack(side="right", padx=4)
-        ttk.Button(topo, text="Zerar Tudo", command=self.zerar_tudo).pack(side="right", padx=4)
+        botao_aplicar = ttk.Button(
+            topo, text="✓ Aplicar na foto e capa (Enter)", style="Primario.TButton", command=self.aplicar_e_fechar
+        )
+        botao_aplicar.pack(side="right", padx=(6, 0))
+        botao_cancelar = ttk.Button(topo, text="Cancelar (Esc)", command=self.top.destroy)
+        botao_cancelar.pack(side="right", padx=4)
+        botao_zerar = ttk.Button(topo, text="Zerar tudo", command=self.zerar_tudo)
+        botao_zerar.pack(side="right", padx=(4, 12))
+        tema.dica(botao_aplicar, "Grava os ajustes nesta foto e atualiza a capa.")
+        tema.dica(botao_cancelar, "Fecha sem gravar nada.")
+        tema.dica(botao_zerar, "Volta todos os ajustes e pincéis para zero.")
 
         for mod_val, rotulo in (("split", "Dividir Antes/Depois"), ("depois", "Só Depois (Realista)"), ("antes", "Original IA")):
             ttk.Radiobutton(
@@ -6170,7 +6618,7 @@ class EstudioPhotoshopRealismoDialog:
         centro.columnconfigure(0, weight=1)
         centro.rowconfigure(0, weight=1)
 
-        self.canvas = tk.Canvas(centro, background="#0d0f14", highlightthickness=1, highlightbackground=COR_BORDA)
+        self.canvas = tk.Canvas(centro, background=tema.FUNDO, highlightthickness=1, highlightbackground=tema.BORDA)
         self.canvas.grid(row=0, column=0, sticky="nsew")
         self.canvas.bind("<Configure>", lambda e: self._desenhar_canvas())
         self.canvas.bind("<ButtonPress-1>", self._mouse_down)
@@ -6181,7 +6629,33 @@ class EstudioPhotoshopRealismoDialog:
         dir_frame = ttk.LabelFrame(corpo, text="Presets & Motor de Realismo IA + Camera Raw", padding=8)
         dir_frame.grid(row=0, column=2, sticky="ns", padx=(8, 0))
 
-        ttk.Label(dir_frame, text="Presets de Realismo IA (1 Clique):", font=("Segoe UI Semibold", 9)).pack(
+        ttk.Label(dir_frame, text="Edição automática por IA (motor do Smart Album):", font=tema.FONTE_CABECALHO).pack(
+            anchor="w", pady=(0, 3)
+        )
+        barra_ia = ttk.Frame(dir_frame)
+        barra_ia.pack(fill="x", pady=(0, 3))
+        for niv, rot, texto_dica in (
+            ("leve", "🤖 IA leve", "Edição automática suave (cerca de 40%)."),
+            ("medio", "🤖 Auto IA", "Edição automática no ponto ideal (cerca de 70%)."),
+            ("pesado", "🤖 IA pesado", "Edição automática no máximo (100%)."),
+        ):
+            b_ia = ttk.Button(
+                barra_ia, text=rot, command=lambda n=niv: self.aplicar_auto_ia_dialog(n)
+            )
+            b_ia.pack(side="left", fill="x", expand=True, padx=1)
+            tema.dica(b_ia, texto_dica)
+        b_sem_ia = ttk.Button(barra_ia, text="↺ Sem IA", command=self.remover_auto_ia_dialog)
+        b_sem_ia.pack(side="left", fill="x", expand=True, padx=1)
+        tema.dica(b_sem_ia, "Tira a edição automática desta foto.")
+        cena_ini = str(self.edicao.get("ia_cena") or "").strip()
+        niv_ini = str(self.edicao.get("ia_nivel") or "").strip()
+        txt_ia_ini = f"IA ativa ({niv_ini}): {cena_ini}" if (self.edicao.get("ia_edicao") and cena_ini) else "IA: não aplicada"
+        self.lbl_diag_ia = ttk.Label(dir_frame, text=txt_ia_ini, font=tema.FONTE_MONO, foreground=tema.TEXTO_FRACO)
+        self.lbl_diag_ia.pack(anchor="w", pady=(0, 5))
+
+        ttk.Separator(dir_frame).pack(fill="x", pady=4)
+
+        ttk.Label(dir_frame, text="Presets de realismo IA (1 clique):", font=tema.FONTE_CABECALHO).pack(
             anchor="w", pady=(0, 4)
         )
         for pid, pinfo in self.rf.PRESETS_REALISMO_IA.items():
@@ -6225,6 +6699,14 @@ class EstudioPhotoshopRealismoDialog:
             setattr(self, f"_scale_{chave_s}", escala)
 
         self.top.bind("<Escape>", lambda e: self.top.destroy())
+        self.top.bind(
+            "<Return>",
+            lambda e: None if isinstance(e.widget, (ttk.Button, tk.Button)) else self.aplicar_e_fechar(),
+        )
+        tema.configurar_janela_secundaria(
+            self.top, self.aba_fotos.root, chave="estudio_realismo", largura=1380, altura=860,
+            min_largura=1060, min_altura=680,
+        )
 
     def _ao_mover_slider(self, chave_s, valor):
         self.vars_sliders[chave_s].set(int(round(float(valor))))
@@ -6250,7 +6732,42 @@ class EstudioPhotoshopRealismoDialog:
             if esc is not None:
                 esc.set(0)
         self.tracos = []
+        self.edicao["ia_edicao"] = None
+        self.edicao["ia_cena"] = ""
+        self.edicao["ia_nivel"] = ""
         self.edicao["preset_id"] = "original"
+        if hasattr(self, "lbl_diag_ia"):
+            self.lbl_diag_ia.configure(text="IA: não aplicada")
+        self._agendar_processamento(10)
+
+    def aplicar_auto_ia_dialog(self, nivel="medio"):
+        ed_ia_mod = getattr(self.rf, "edicao_ia", None)
+        if ed_ia_mod is None or not ed_ia_mod.disponivel():
+            self.lbl_diag_ia.configure(text="IA indisponível (modelos não encontrados)")
+            return
+        self.lbl_diag_ia.configure(text=f"Calculando Auto IA ({nivel})...")
+        self.top.update_idletasks()
+        rosto = self.rf.detectar_rosto_cache(self.arquivo)
+        res = ed_ia_mod.calcular_auto_ia(self.img_antes, nivel=nivel, rosto_capaz=rosto)
+        self.edicao["ia_edicao"] = res["edicao"]
+        self.edicao["ia_cena"] = res["cena_texto"]
+        self.edicao["ia_nivel"] = res["nivel"]
+        self.edicao["preset_id"] = f"auto_ia_{nivel}"
+        # Zera sliders manuais para evitar sobre-processamento (continuam editáveis depois)
+        for k, var in self.vars_sliders.items():
+            var.set(0)
+            esc = getattr(self, f"_scale_{k}", None)
+            if esc is not None:
+                esc.set(0)
+        self.lbl_diag_ia.configure(text=f"IA ({nivel}): {res['cena_texto']}")
+        self._agendar_processamento(10)
+
+    def remover_auto_ia_dialog(self):
+        self.edicao["ia_edicao"] = None
+        self.edicao["ia_cena"] = ""
+        self.edicao["ia_nivel"] = ""
+        if hasattr(self, "lbl_diag_ia"):
+            self.lbl_diag_ia.configure(text="IA: não aplicada")
         self._agendar_processamento(10)
 
     def definir_zoom(self, zv):
@@ -6273,6 +6790,9 @@ class EstudioPhotoshopRealismoDialog:
         d = {k: int(var.get()) for k, var in self.vars_sliders.items()}
         d["preset_id"] = self.edicao.get("preset_id", "custom")
         d["tracos_pincel"] = list(self.tracos)
+        d["ia_edicao"] = self.edicao.get("ia_edicao")
+        d["ia_cena"] = self.edicao.get("ia_cena", "")
+        d["ia_nivel"] = self.edicao.get("ia_nivel", "")
         return d
 
     def _agendar_processamento(self, atraso=40):
@@ -6322,11 +6842,11 @@ class EstudioPhotoshopRealismoDialog:
 
         if modo == "split":
             sx = ox + int(round(dw * self.split_pct / 100.0))
-            c.create_line(sx, oy, sx, oy + dh, fill="#f59e0b", width=2)
-            c.create_oval(sx - 12, oy + dh // 2 - 12, sx + 12, oy + dh // 2 + 12, fill="#f59e0b", outline="#0f172a")
-            c.create_text(sx, oy + dh // 2, text="↔", fill="#0f172a", font=("Segoe UI Bold", 9))
-            c.create_text(ox + 12, oy + 14, text="ANTES (IA Plastificada)", fill="#e2e8f0", anchor="nw", font=("Consolas", 9, "bold"))
-            c.create_text(ox + dw - 12, oy + 14, text="DEPOIS (Realismo + Poros)", fill="#fbbf24", anchor="ne", font=("Consolas", 9, "bold"))
+            c.create_line(sx, oy, sx, oy + dh, fill=tema.ALERTA, width=2)
+            c.create_oval(sx - 12, oy + dh // 2 - 12, sx + 12, oy + dh // 2 + 12, fill=tema.ALERTA, outline=tema.FUNDO)
+            c.create_text(sx, oy + dh // 2, text="↔", fill=tema.FUNDO, font=tema.FONTE_ICONE)
+            c.create_text(ox + 12, oy + 14, text="ANTES (IA plastificada)", fill=tema.TEXTO_FORTE, anchor="nw", font=tema.FONTE_FORTE)
+            c.create_text(ox + dw - 12, oy + 14, text="DEPOIS (realismo + poros)", fill=tema.ALERTA, anchor="ne", font=tema.FONTE_FORTE)
 
     def _mouse_down(self, e):
         ox, oy, dw, dh = getattr(self, "_geom", (0, 0, 100, 100))
@@ -6380,6 +6900,7 @@ class EstudioPhotoshopRealismoDialog:
     def aplicar_e_fechar(self):
         ed = self._montar_dict_edicao()
         self.rf.gravar_edicao_realismo(self.arquivo, ed)
+        self.aba_fotos._conhecer_gravacoes_proprias()
         self.aba_fotos._agendar_previa()
         self.aba_fotos.status_revisao.set(
             f"✦ Filtro de Realismo IA aplicado em {self.arquivo.name} "
@@ -6426,37 +6947,44 @@ class AbaPastas:
 
         ttk = self.janela.ttk
         ttk.Label(pai, text=texto).grid(row=linha, column=0, sticky="w", pady=3)
-        campo = ttk.Entry(pai, textvariable=variavel, width=90)
+        campo = ttk.Entry(pai, textvariable=variavel, width=34)
         campo.grid(row=linha, column=1, sticky="we", padx=6, pady=3)
-        ttk.Button(pai, text="Procurar...", command=lambda: self._procurar(variavel, texto)).grid(
-            row=linha, column=2, pady=3)
+        botao_procurar = ttk.Button(pai, text="Procurar...", command=lambda: self._procurar(variavel, texto))
+        botao_procurar.grid(row=linha, column=2, pady=3)
+        tema.dica(botao_procurar, "Escolher a pasta: " + texto)
         if dica:
-            ttk.Label(pai, text=dica, style="Dica.TLabel").grid(row=linha + 1, column=1, sticky="w", padx=6)
+            ttk.Label(pai, text=dica, style="Fraco.TLabel").grid(row=linha + 1, column=1, sticky="w", padx=6)
         return campo
 
     def _montar(self):
 
         tk = self.janela.tk
         ttk = self.janela.ttk
-        q = self.quadro
+        if callable(getattr(tema, "criar_corpo_rolavel", None)):
+            q, _, _ = tema.criar_corpo_rolavel(self.quadro, padding=4)
+        else:
+            q = self.quadro
         q.columnconfigure(0, weight=1)
 
         # ---------------- Atalho 1 Clique: Sugerir Onde Salvar ----------------
         atalho_salvar = ttk.LabelFrame(
-            q, text="Atalho Rápido: Encurtar Configuração de Links / Sugerir Onde Salvar", padding=6
+            q, text="Atalho rápido: sugerir onde salvar", padding=8
         )
         atalho_salvar.grid(row=0, column=0, sticky="we", pady=(0, 8))
-        ttk.Button(
+        b_base = ttk.Button(
             atalho_salvar,
-            text="Escolher 1 Pasta Principal e Sugerir Onde Salvar Tudo...",
-            style="Primario.TButton",
+            text="Escolher 1 pasta principal e sugerir onde salvar tudo...",
             command=self.escolher_pasta_base_e_sugerir,
-        ).pack(side="left", padx=(0, 6))
-        ttk.Button(
+        )
+        b_base.pack(side="left", padx=(0, 6))
+        tema.dica(b_base, "Escolha a pasta da turma e o programa sugere as pastas de fotos, PSDs e capas prontas.")
+        b_ao_lado = ttk.Button(
             atalho_salvar,
-            text="Sugerir Saídas ao Lado da Pasta de Fotos",
+            text="Sugerir saídas ao lado da pasta de fotos",
             command=self.sugerir_onde_salvar_pela_pasta_fotos,
-        ).pack(side="left")
+        )
+        b_ao_lado.pack(side="left")
+        tema.dica(b_ao_lado, "Põe as capas prontas numa pasta ao lado da pasta de fotos.")
 
         # ---------------- Fotos ----------------
 
@@ -6474,7 +7002,7 @@ class AbaPastas:
         self.campo_fotos = self._linha_pasta(fotos, 1, "Pasta das fotos", self.fotos_pasta)
 
         ttk.Label(fotos, text="Link do Drive").grid(row=2, column=0, sticky="w", pady=2)
-        self.campo_link = ttk.Entry(fotos, textvariable=self.fotos_link, width=52)
+        self.campo_link = ttk.Entry(fotos, textvariable=self.fotos_link, width=34)
         self.campo_link.grid(row=2, column=1, sticky="we", padx=6, pady=2)
         self.botao_baixar = ttk.Button(fotos, text="Baixar novas", command=self.baixar_fotos)
         self.botao_baixar.grid(row=2, column=2, pady=2)
@@ -6514,12 +7042,18 @@ class AbaPastas:
 
         acoes = ttk.Frame(q)
         acoes.grid(row=4, column=0, sticky="we", pady=(8, 0))
-        ttk.Button(acoes, text="Salvar Pastas e Links", style="Primario.TButton", command=self.salvar).pack(side="left")
-        ttk.Button(acoes, text="Conferir caminhos", command=self.conferir).pack(side="left", padx=6)
-        ttk.Button(acoes, text="Desfazer", command=self.carregar).pack(side="left")
+        b_salvar_pastas = ttk.Button(acoes, text="Salvar pastas e links", style="Primario.TButton", command=self.salvar)
+        b_salvar_pastas.pack(side="left")
+        tema.dica(b_salvar_pastas, "Grava as pastas e links na configuração do programa.")
+        b_conferir = ttk.Button(acoes, text="Conferir caminhos", command=self.conferir)
+        b_conferir.pack(side="left", padx=6)
+        tema.dica(b_conferir, "Mostra no quadro abaixo quais pastas existem e quais faltam.")
+        b_desfazer_pastas = ttk.Button(acoes, text="Desfazer alterações", command=self.carregar)
+        b_desfazer_pastas.pack(side="left")
+        tema.dica(b_desfazer_pastas, "Volta para o que está gravado, descartando o que você digitou.")
 
         self.log = tk.Text(q, height=5, wrap="word", state="disabled",
-                           background=COR_FUNDO, foreground=COR_TEXTO)
+                           background=COR_FUNDO, foreground=COR_TEXTO, font=tema.FONTE_MONO)
         self.log.grid(row=5, column=0, sticky="nsew", pady=(6, 0))
         q.rowconfigure(5, weight=1)
 
@@ -6673,13 +7207,13 @@ class AbaPastas:
         self._escrever("\nConferindo caminhos:\n")
         for nome, caminho in itens:
             if not caminho:
-                estado = "VAZIO"
+                estado = "✕ VAZIO"
             elif Path(caminho).is_dir():
-                estado = "OK"
+                estado = "✓ OK"
             elif v["fotos_origem"] == "drive" and nome == "Fotos":
-                estado = "será criada ao baixar do Drive"
+                estado = "⚠ será criada ao baixar do Drive"
             else:
-                estado = "NÃO ENCONTRADA"
+                estado = "✕ NÃO ENCONTRADA"
             self._escrever(f"  {estado:<30} {nome}: {caminho}\n")
         if v["fotos_origem"] == "drive":
             self._escrever("  Link das fotos: " + (v["photos_link"] or "(vazio)") + "\n")
@@ -6703,14 +7237,14 @@ class AbaPastas:
         self._escrever("\nBaixando fotos do Drive...\n")
 
         def aviso(texto):
-            self.root.after(0, self._escrever, texto + "\n")
+            _after_seguro(self.root, 0, self._escrever, texto + "\n")
 
         def trabalho():
             try:
                 rf.sincronizar_drive(link, destino, aviso)
             except Exception as e:
-                aviso("ERRO: " + str(e))
-            self.root.after(0, self._baixado)
+                aviso("✕ ERRO: " + str(e))
+            _after_seguro(self.root, 0, self._baixado)
 
         threading.Thread(target=trabalho, daemon=True).start()
 
@@ -6789,14 +7323,17 @@ class AbaCores:
 
         topo = ttk.Frame(q)
         topo.grid(row=0, column=0, columnspan=2, sticky="we")
-        ttk.Label(topo, text="Procurar curso").pack(side="left")
-        campo = ttk.Entry(topo, textvariable=self.busca, width=30)
+        linha_busca = ttk.Frame(topo)
+        linha_busca.pack(fill="x")
+        ttk.Label(linha_busca, text="Procurar curso").pack(side="left")
+        campo = ttk.Entry(linha_busca, textvariable=self.busca, width=30)
         campo.pack(side="left", padx=6)
         self.busca.trace_add("write", lambda *a: self._preencher())
         ttk.Label(
-            topo, style="Dica.TLabel",
+            topo, style="Fraco.TLabel",
             text="A cor vale para o fundo/preenchimento do curso em todas as capas (20x20, 30x20, 24x34, 30x22).",
-        ).pack(side="left", padx=10)
+            wraplength=520, justify="left",
+        ).pack(anchor="w", pady=(3, 0))
 
         lista = ttk.Frame(q)
         lista.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
@@ -6806,10 +7343,10 @@ class AbaCores:
         self.tabela = ttk.Treeview(
             lista, columns=("curso", "nomes", "cor", "origem"), show="headings", selectmode="browse"
         )
-        for col, titulo, largura in (("curso", "Curso (brasão)", 170), ("nomes", "Nomes na planilha", 380),
-                                     ("cor", "Cor", 90), ("origem", "", 110)):
+        for col, titulo, largura in (("curso", "Curso (brasão)", 140), ("nomes", "Nomes na planilha", 220),
+                                     ("cor", "Cor", 80), ("origem", "", 100)):
             self.tabela.heading(col, text=titulo)
-            self.tabela.column(col, width=largura, anchor="w")
+            self.tabela.column(col, width=largura, anchor="w", stretch=(col == "nomes"))
         self.tabela.grid(row=0, column=0, sticky="nsew")
         barra = ttk.Scrollbar(lista, orient="vertical", command=self.tabela.yview)
         barra.grid(row=0, column=1, sticky="ns")
@@ -6820,12 +7357,12 @@ class AbaCores:
         lado = ttk.LabelFrame(q, text="Cor do curso", padding=8)
         lado.grid(row=1, column=1, sticky="ns", padx=(10, 0), pady=(8, 0))
 
-        self.rotulo_curso = ttk.Label(lado, text="Escolha um curso na lista", font=("Segoe UI", 10, "bold"))
+        self.rotulo_curso = ttk.Label(lado, text="Escolha um curso na lista", font=tema.FONTE_TITULO)
         self.rotulo_curso.pack(anchor="w")
-        self.amostra = tk.Canvas(lado, width=200, height=110, background=COR_CAMPO,
+        self.amostra = tk.Canvas(lado, width=200, height=76, background=COR_CAMPO,
                                  highlightthickness=1, highlightbackground=COR_BORDA)
-        self.amostra.pack(pady=8)
-        self.rotulo_padrao = ttk.Label(lado, text="", style="Dica.TLabel")
+        self.amostra.pack(pady=6)
+        self.rotulo_padrao = ttk.Label(lado, text="", style="Fraco.TLabel")
         self.rotulo_padrao.pack(anchor="w")
 
         linha = ttk.Frame(lado)
@@ -6834,8 +7371,10 @@ class AbaCores:
         campo_cor = ttk.Entry(linha, textvariable=self.texto_cor, width=16)
         campo_cor.pack(side="left", padx=4)
         campo_cor.bind("<Return>", lambda e: self.aplicar_texto())
-        ttk.Button(linha, text="Aplicar", command=self.aplicar_texto).pack(side="left")
-        ttk.Label(lado, text="#7A1A18 ou 122, 26, 24", style="Dica.TLabel").pack(anchor="w")
+        b_aplicar_cor = ttk.Button(linha, text="Aplicar", command=self.aplicar_texto)
+        b_aplicar_cor.pack(side="left")
+        tema.dica(b_aplicar_cor, "Usa a cor digitada neste curso.")
+        ttk.Label(lado, text="#7A1A18 ou 122, 26, 24", style="Fraco.TLabel").pack(anchor="w")
 
         self.botao_escolher = ttk.Button(lado, text="Escolher cor...", command=self.escolher)
         self.botao_escolher.pack(fill="x", pady=(10, 0))
@@ -6843,11 +7382,17 @@ class AbaCores:
         self.botao_padrao.pack(fill="x", pady=(4, 0))
 
         ttk.Separator(lado).pack(fill="x", pady=10)
-        ttk.Button(lado, text="Salvar cores", style="Primario.TButton", command=self.salvar).pack(fill="x")
-        ttk.Button(lado, text="Desfazer alterações", command=self.carregar).pack(fill="x", pady=(4, 0))
+        b_salvar_cores = ttk.Button(lado, text="Salvar cores", style="Primario.TButton", command=self.salvar)
+        b_salvar_cores.pack(fill="x")
+        tema.dica(b_salvar_cores, "Grava as cores trocadas para valerem nas próximas capas.")
+        b_desfazer_cores = ttk.Button(lado, text="Desfazer alterações", command=self.carregar)
+        b_desfazer_cores.pack(fill="x", pady=(4, 0))
+        tema.dica(b_desfazer_cores, "Volta para as cores gravadas, descartando as trocas ainda não salvas.")
+        tema.dica(self.botao_escolher, "Abre o seletor de cores com conta-gotas.")
+        tema.dica(self.botao_padrao, "Tira a troca e volta à cor padrão do curso.")
 
         self.status = tk.StringVar(value="")
-        ttk.Label(lado, textvariable=self.status, style="Dica.TLabel", wraplength=200).pack(anchor="w", pady=(10, 0))
+        ttk.Label(lado, textvariable=self.status, style="Fraco.TLabel", wraplength=200).pack(anchor="w", pady=(10, 0))
 
     # --------------------------------------------------------
 
@@ -6916,10 +7461,10 @@ class AbaCores:
         self.amostra.delete("all")
         if rgb:
             self.amostra.configure(background=cor_hex(rgb))
-            self.amostra.create_text(100, 55, text=simbolo, fill=texto_contraste(rgb), font=("Segoe UI", 12, "bold"))
+            self.amostra.create_text(100, 55, text=simbolo, fill=texto_contraste(rgb), font=tema.FONTE_TITULO)
         else:
             self.amostra.configure(background=COR_CAMPO)
-            self.amostra.create_text(100, 55, text="sem cor\n(fica a do PSD)", fill=COR_SECUNDARIO, justify="center")
+            self.amostra.create_text(100, 55, text="sem cor\n(fica a do PSD)", fill=COR_SECUNDARIO, justify="center", font=tema.FONTE)
         padrao = self.padrao.get(simbolo)
         self.rotulo_padrao.configure(
             text="Padrão: " + (cor_hex(padrao) + "  (" + ", ".join(map(str, padrao)) + ")" if padrao else "nenhuma"))
@@ -6940,22 +7485,21 @@ class AbaCores:
 
     def escolher(self):
 
-        from tkinter import colorchooser
-
         if not self.selecionado:
             self.status.set("Escolha um curso na lista.")
             return
         atual = self._cor(self.selecionado)
-        escolhido = colorchooser.askcolor(
-            color=cor_hex(atual) or None, title="Cor do curso " + self.selecionado, parent=self.root)
-        if escolhido and escolhido[0]:
-            self._trocar(tuple(int(round(v)) for v in escolhido[0]))
+        escolhido = tema.escolher_cor_photoshop(
+            self.root, cor_inicial=cor_hex(atual) or "#ffffff", titulo="Cor do curso " + self.selecionado)
+        rgb = cor_do_texto(escolhido) if escolhido else None
+        if rgb:
+            self._trocar(rgb)
 
     def aplicar_texto(self):
 
         rgb = cor_do_texto(self.texto_cor.get())
         if rgb is None:
-            self.status.set("Cor inválida. Use #7A1A18 ou 122, 26, 24.")
+            self.status.set("✕ Cor inválida. Use #7A1A18 ou 122, 26, 24.")
             return
         self._trocar(rgb)
 
@@ -6981,8 +7525,24 @@ def main():
     import tkinter as tk
 
     root = tk.Tk()
-    JanelaCapas(root)
+    janela = JanelaCapas(root)
+
+    def _limpar_copias_antigas():
+        # Cópias das fotos dos formandos no TEMP com mais de 7 dias (sem travar a abertura)
+        try:
+            modulo_recorte().limpar_opcoes_locais_antigas()
+        except Exception:
+            pass
+
+    threading.Thread(target=_limpar_copias_antigas, daemon=True).start()
+    # Pedido do Organizador: "1 faz capas_ui.pyw" --pedido-organizador <arquivo.json>
+    if "--pedido-organizador" in sys.argv:
+        i = sys.argv.index("--pedido-organizador")
+        if i + 1 < len(sys.argv):
+            caminho = sys.argv[i + 1]
+            root.after(1500, lambda: janela.receber_pedido_organizador(caminho))
     root.mainloop()
+    os._exit(0)
 
 
 if __name__ == "__main__":

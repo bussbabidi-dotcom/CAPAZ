@@ -1,0 +1,70 @@
+# Cópias das fotos dos formandos (agora ficam no TEMP)
+.cache_proxies_capaz/
+repertorio_edicao/
+repertorio_edicao.enc
+
+# ---------------------------------------------------------------
+# Arquivos gerados pelo Python (não são código)
+# ---------------------------------------------------------------
+__pycache__/
+*.py[co]
+
+# Temporários e sobras
+*.tmp
+*.bak
+*.old
+*.log
+temp/
+tmp/
+teste_*/
+testes_*/
+saida/
+
+# ---------------------------------------------------------------
+# Imagens de clientes (fotos de formandos) - nunca vão para o GitHub
+# (PNG NÃO é ignorado: previa_capas usa PNG de fundos/brasões sem pessoas)
+# ---------------------------------------------------------------
+*.jpg
+*.jpeg
+*.JPG
+*.JPEG
+*.heic
+*.HEIC
+*.cr2
+*.CR2
+*.nef
+*.arw
+*.dng
+*.tif
+*.tiff
+*.psd
+*.psb
+
+# ---------------------------------------------------------------
+# Dados de alunos / sessões (ficam só no PC, os programas recriam)
+# ---------------------------------------------------------------
+opcoes_por_foto.json
+cache_*.json
+escolhas_capas.json
+cursos_por_foto.json
+resultado_capas.csv
+preflight_capas.csv
+recorte_fotos.csv
+historico_sessoes/
+foto_padrao/
+ultima_colagem.txt
+planilha_colada*
+*.xlsx
+*.csv
+
+# perfil_capas.npz e escolhas_capas.json são dados APRENDIDOS em cada PC
+# (perfil de cada máquina/usuária), por isso não são versionados.
+perfil_capas.npz
+
+# ---------------------------------------------------------------
+# Sistema e editores
+# ---------------------------------------------------------------
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

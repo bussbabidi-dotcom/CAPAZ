@@ -43,6 +43,21 @@ import cv2
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 
+try:  # miniaturas do Google Drive: analisa todas as fotos sem baixar as fotos inteiras
+    import drive_miniaturas
+except Exception:
+    drive_miniaturas = None
+
+try:  # "jeito de capa": 7 boas + 7 ousadas aprendidas com a pasta CAPAS e com as escolhas na tela das 7
+    import perfil_capas
+except Exception:  # sem onnxruntime/modelo: continua só com a nota técnica
+    perfil_capas = None
+
+try:  # edição automática por IA (3D LUT + cena + rosto) vinda do smart_album
+    import edicao_ia
+except Exception:
+    edicao_ia = None
+
 
 PASTA = Path(__file__).resolve().parent
 CONFIG_FILE = PASTA / "automacao_capas_config.json"
@@ -51,7 +66,9 @@ RELATORIO_CSV = PASTA / "recorte_fotos.csv"
 MANUAL_FILE = PASTA / "recorte_manual.json"
 PREVIA_CAPAS_DIR = PASTA / "previa_capas"
 PREVIEW_DIR = Path(tempfile.gettempdir()) / "recorte_preview"
-PASTA_PROXIES_ANALISE = PASTA / ".cache_proxies_capaz"
+# Cópias reduzidas das fotos dos formandos (só para analisar rápido): ficam no TEMP do Windows,
+# fora da pasta do programa e do git, e são apagadas depois de 7 dias.
+PASTA_PROXIES_ANALISE = Path(tempfile.gettempdir()) / "capaz_copias_leves"
 
 # PSD e caminho da camada FOTO, iguais aos modelos de AUTOMAÇAO-PASTA.py
 PSD_POR_TAMANHO = {
@@ -104,8 +121,8 @@ NOME_POR_TAMANHO = {
 # x_min: até onde (px do PSD) o nome alinhado à direita pode crescer para a esquerda.
 # lombada: comprimento máximo do nome da lombada, em fração da altura da capa.
 LIMITES_NOME = {
-    "20X20": {"x_min": 3145, "lombada": 0.80},
-    "30X20": {"x_min": 4420, "lombada": 0.80},
+    "20X20": {"x_min": 3039, "lombada": 0.80},
+    "30X20": {"x_min": 4349, "lombada": 0.80},
     "30X22": {"x_min": 795, "lombada": 0.80},
     "24X34": {"x_min": 400},
 }
@@ -143,7 +160,9 @@ LADO_PROXY_LOCAL = 1024
 QUALIDADE_PROXY_LOCAL = 82
 LADO_PREVIA_RAPIDA = 2000
 MAX_FOTOS_POR_ONDA_SUBPASTA = 7
-MAX_TRIAGEM_ORIENTACAO_CABECALHO = 18
+MAX_TRIAGEM_ORIENTACAO_CABECALHO = 36
+# Para montar 7 boas + 7 ousadas a análise junta mais fotos individuais por pasta antes de parar
+MAX_FOTOS_ANALISE_BOAS_OUSADAS = 32
 LIMITE_CPU_PCT_PADRAO = 60
 USAR_GPU_OPENCL_PADRAO = True
 USAR_COPIA_LEVE_LOCAL_PADRAO = True
@@ -187,6 +206,9 @@ def ler_config_bruto():
 def gravar_config(alteracoes):
     """Atualiza só as chaves informadas do automacao_capas_config.json."""
     dados = ler_config_bruto()
+    if all(dados.get(k) == v for k, v in (alteracoes or {}).items()):
+        # Nada mudou: não regrava (regravar fazia o vigia da tela remontar a revisão à toa).
+        return
     dados.update(alteracoes)
     temp = CONFIG_FILE.with_suffix(".tmp")
     temp.write_text(json.dumps(dados, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -1191,6 +1213,30 @@ def _decodificar_bgr_para_analise(caminho, lado_max=LADO_DETECCAO):
     return bgr, (W_orig, H_orig)
 
 
+def _chaves_proxy(caminho_p, mtime_ns, fsize, lado_proxy=LADO_PROXY_LOCAL):
+    """(pasta da cópia leve, prefixo do arquivo) desta foto — o nome final é <prefixo>_<W>x<H>.jpg."""
+    norm_p = _norm_caminho_rapido(caminho_p)
+    norm_parent = _norm_caminho_rapido(Path(caminho_p).parent)
+    sub_hash = hashlib.md5(norm_parent.encode("utf-8", errors="ignore")).hexdigest()[:12]
+    arq_hash = hashlib.md5(f"{norm_p}|{mtime_ns}|{fsize}|{lado_proxy}".encode("utf-8", errors="ignore")).hexdigest()[:16]
+    return PASTA_PROXIES_ANALISE / sub_hash, arq_hash
+
+
+def caminho_copia_leve(caminho, mtime_ns, fsize, W=None, H=None):
+    """Com W/H: onde gravar a cópia leve desta foto. Sem W/H: a cópia leve que já existe (ou None)."""
+    pasta, prefixo = _chaves_proxy(Path(caminho), mtime_ns, fsize)
+    if W and H:
+        return pasta / f"{prefixo}_{int(W)}x{int(H)}.jpg"
+    try:
+        with os.scandir(pasta) as it:
+            for entry in it:
+                if entry.is_file() and entry.name.startswith(prefixo + "_") and entry.name.endswith(".jpg"):
+                    return Path(entry.path)
+    except OSError:
+        pass
+    return None
+
+
 def _garantir_copia_leve_local(
     caminho,
     mtime_ns=None,
@@ -1209,12 +1255,7 @@ def _garantir_copia_leve_local(
         st = caminho_p.stat()
         mtime_ns, fsize = st.st_mtime_ns, st.st_size
 
-    norm_p = _norm_caminho_rapido(caminho_p)
-    norm_parent = _norm_caminho_rapido(caminho_p.parent)
-    sub_hash = hashlib.md5(norm_parent.encode("utf-8", errors="ignore")).hexdigest()[:12]
-    arq_hash = hashlib.md5(f"{norm_p}|{mtime_ns}|{fsize}|{lado_proxy}".encode("utf-8", errors="ignore")).hexdigest()[:16]
-
-    pasta_sub_proxy = PASTA_PROXIES_ANALISE / sub_hash
+    pasta_sub_proxy, arq_hash = _chaves_proxy(caminho_p, mtime_ns, fsize, lado_proxy)
     # Verifica se já existe proxy salvo com dimensões codificadas no nome (<arq_hash>_<W>x<H>.jpg)
     if pasta_sub_proxy.is_dir():
         try:
@@ -1474,6 +1515,55 @@ def _analisar_histograma_e_contraste(arr_rosto):
     }
 
 
+def _detectar_beca_e_capelo(bgr_red, rosto, tam_orig):
+    """Estima pela região do jabô + ombros escuros (beca) e faixa acima da testa (capelo)."""
+    if bgr_red is None or rosto is None or not tam_orig:
+        return False, False
+    W, H = tam_orig
+    sh, sw = bgr_red.shape[:2]
+    if W <= 0 or H <= 0 or sh < 20 or sw < 20:
+        return False, False
+    sx = sw / float(W)
+    sy = sh / float(H)
+    rx = float(rosto["x"]) * sx
+    ry = float(rosto["y"]) * sy
+    rw = max(4.0, float(rosto["w"]) * sx)
+    rh = max(4.0, float(rosto["h"]) * sy)
+
+    hsv = cv2.cvtColor(bgr_red, cv2.COLOR_BGR2HSV)
+
+    # 1. Beca: jabô branco central no peito + ombros escuros dos dois lados
+    jy0, jy1 = max(0, int(round(ry + 1.05 * rh))), min(sh, int(round(ry + 2.35 * rh)))
+    jx0, jx1 = max(0, int(round(rx - 0.05 * rw))), min(sw, int(round(rx + 1.05 * rw)))
+    jabo = 0.0
+    if jy1 > jy0 + 2 and jx1 > jx0 + 2:
+        roi_j = hsv[jy0:jy1, jx0:jx1]
+        jabo = float(np.mean((roi_j[:, :, 2] > 165) & (roi_j[:, :, 1] < 55)))
+
+    oy0, oy1 = max(0, int(round(ry + 1.15 * rh))), min(sh, int(round(ry + 2.35 * rh)))
+    ox_l0, ox_l1 = max(0, int(round(rx - 0.85 * rw))), max(1, int(round(rx - 0.15 * rw)))
+    ox_r0, ox_r1 = min(sw - 1, int(round(rx + 1.15 * rw))), min(sw, int(round(rx + 1.85 * rw)))
+    pl = float(np.mean(hsv[oy0:oy1, ox_l0:ox_l1, 2] < 75)) if (oy1 > oy0 + 2 and ox_l1 > ox_l0 + 2) else 0.0
+    pr = float(np.mean(hsv[oy0:oy1, ox_r0:ox_r1, 2] < 75)) if (oy1 > oy0 + 2 and ox_r1 > ox_r0 + 2) else 0.0
+    ombro_esc = (pl + pr) / 2.0
+    tem_beca = (jabo >= 0.08) and (ombro_esc >= 0.48)
+
+    # 2. Capelo: exige beca + presença escura consistente na testa e na aba superior
+    tem_capelo = False
+    if tem_beca:
+        ey0, ey1 = max(0, int(round(ry - 0.58 * rh))), max(1, int(round(ry - 0.05 * rh)))
+        ex0, ex1 = max(0, int(round(rx + 0.12 * rw))), min(sw, int(round(rx + 0.88 * rw)))
+        esc_c = float(np.mean(hsv[ey0:ey1, ex0:ex1, 2] < 65)) if (ey1 > ey0 + 2 and ex1 > ex0 + 2) else 0.0
+
+        ty0, ty1 = max(0, int(round(ry - 0.90 * rh))), max(1, int(round(ry - 0.42 * rh)))
+        tx0, tx1 = max(0, int(round(rx - 0.25 * rw))), min(sw, int(round(rx + 1.25 * rw)))
+        esc_t = float(np.mean(hsv[ty0:ty1, tx0:tx1, 2] < 65)) if (ty1 > ty0 + 2 and tx1 > tx0 + 2) else 0.0
+
+        tem_capelo = (esc_c >= 0.72) and (esc_t >= 0.60)
+
+    return bool(tem_capelo), bool(tem_beca)
+
+
 def _extrair_metricas_base_foto(caminho, mtime_ns=None, fsize=None, usar_copia_leve=True):
     """
     Extrai uma única vez por foto (com cache persistente em disco e pipeline 100% C++ OpenCV/NumPy)
@@ -1491,7 +1581,7 @@ def _extrair_metricas_base_foto(caminho, mtime_ns=None, fsize=None, usar_copia_l
             mtime_ns, fsize = st.st_mtime_ns, st.st_size
         norm_path = _norm_caminho_rapido(caminho_p)
         chave_rosto_cache = f"{norm_path}|{mtime_ns}|{fsize}"
-        chave_cache = f"{chave_rosto_cache}|v3"
+        chave_cache = f"{chave_rosto_cache}|v4"
         cache_an = _carregar_cache_analise_subpastas()
         if chave_cache in cache_an:
             return cache_an[chave_cache]
@@ -1563,13 +1653,13 @@ def _extrair_metricas_base_foto(caminho, mtime_ns=None, fsize=None, usar_copia_l
 
     # Nitidez rápida no rosto (Variância do Laplaciano em 160x160)
     var_lap = float(cv2.Laplacian(arr_rosto, cv2.CV_64F).var())
-    embacada = var_lap < 32.0
+    embacada = var_lap < 42.0
     if var_lap >= 95.0:
         pts_nitidez = 6.0
-    elif var_lap >= 32.0:
-        pts_nitidez = round(2.5 + 3.5 * ((var_lap - 32.0) / (95.0 - 32.0)), 1)
+    elif var_lap >= 42.0:
+        pts_nitidez = round(2.5 + 3.5 * ((var_lap - 42.0) / (95.0 - 42.0)), 1)
     else:
-        pts_nitidez = round(max(0.0, 2.0 * (var_lap / 32.0)), 1)
+        pts_nitidez = round(max(0.0, 2.0 * (var_lap / 42.0)), 1)
 
     # Rosto de frente olhando para a câmera (leve)
     pts_frente = 3.0
@@ -1590,6 +1680,16 @@ def _extrair_metricas_base_foto(caminho, mtime_ns=None, fsize=None, usar_copia_l
     # Histograma rápido (estouro de luz) e Contraste
     hist_luz = _analisar_histograma_e_contraste(arr_rosto)
 
+    # Fundo limpo (cantos superiores esquerdo/direito da imagem reduzida: estúdio escuro/uniforme vs telão/plateia)
+    canto_e = bgr_red[: max(8, ph // 5), : max(8, pw // 5)]
+    canto_d = bgr_red[: max(8, ph // 5), max(0, pw - max(8, pw // 5)) :]
+    bg_luma = float((canto_e.mean() + canto_d.mean()) / 2.0) if (canto_e.size and canto_d.size) else 128.0
+    fundo_limpo_score = round(max(0.0, min(1.0, 1.0 - max(0.0, bg_luma - 55.0) / 85.0)), 3)
+
+    tem_capelo, tem_beca = _detectar_beca_e_capelo(bgr_red, rosto, (W, H))
+    caminho_up = str(caminho_p).upper()
+    eh_pasta_studio = ("STUDIO" in caminho_up) or ("ESTUDIO" in caminho_up)
+
     dados_base = {
         "W": W,
         "H": H,
@@ -1600,6 +1700,10 @@ def _extrair_metricas_base_foto(caminho, mtime_ns=None, fsize=None, usar_copia_l
         "pts_nitidez": pts_nitidez,
         "pts_frente": pts_frente,
         "rosto_de_frente": rosto_de_frente,
+        "fundo_limpo_score": fundo_limpo_score,
+        "tem_capelo": tem_capelo,
+        "tem_beca": tem_beca,
+        "eh_pasta_studio": eh_pasta_studio,
         "hist_luz": hist_luz,
         "proxy_local": caminho_proxy_str,
     }
@@ -1613,13 +1717,46 @@ def _extrair_metricas_base_foto(caminho, mtime_ns=None, fsize=None, usar_copia_l
 def _orientacao_ideal_para_molde(W, H, tam, molde=None):
     """
     Verifica instantaneamente se as dimensões (W, H) estão na orientação ideal para o molde `tam`:
-      - Para 24X34 e 30X20: prioriza fotos Verticais / Retrato (H >= W * 0.95).
-      - Para 20X20: prioriza fotos Verticais ou Quadradas/Proporcionais (H >= W * 0.95 ou 0.78 <= W/H <= 1.32).
+      - Para 30X20 (e 30X22, que usa a mesma foto): prioriza fotos Horizontais / Paisagem (W >= H * 0.95).
+      - Para 24X34: prioriza fotos Verticais / Retrato (H >= W * 0.95).
+      - Para 20X20: aceita qualquer orientação; a preferida é Horizontal/Quadrada (ver `_orientacao_preferida`).
     """
     W_f, H_f = float(max(1, W)), float(max(1, H))
-    if str(tam).upper() in ("24X34", "30X20"):
+    tam = str(tam).upper()
+    if tam in ("30X20", "30X22"):
+        return W_f >= H_f * 0.95
+    if tam == "24X34":
         return H_f >= W_f * 0.95
-    return (H_f >= W_f * 0.95) or (0.78 <= (W_f / H_f) <= 1.32)
+    return True  # 20X20: vertical também serve
+
+
+def _orientacao_preferida(W, H, tam):
+    """True quando, além de servir, a foto está na orientação PREFERIDA: no 20X20 é a horizontal (ou quadrada)."""
+    if str(tam).upper() == "20X20":
+        return float(max(1, W)) >= float(max(1, H)) * 0.95
+    return _orientacao_ideal_para_molde(W, H, tam)
+
+
+def _eh_caminho_lento(caminho):
+    """Google Drive do PC (G:\\...) ou rede (\\\\servidor): ler cada foto custa download."""
+    texto = str(caminho)
+    return texto.startswith("\\\\") or ".shortcut-targets-by-id" in texto or texto[:2].upper() == "G:"
+
+
+def _orientacoes_ideais_em_paralelo(itens, tamanhos):
+    """Para cada item (arq, ...), True se a foto está na orientação ideal de algum tamanho. Lê os cabeçalhos
+    em paralelo (no Drive cada leitura baixa a foto: em paralelo usa melhor a internet)."""
+    def ideal(item):
+        try:
+            W_hdr, H_hdr = tamanho_rapido(item[0])
+            return any(_orientacao_ideal_para_molde(W_hdr, H_hdr, t) for t in tamanhos)
+        except Exception:
+            return True
+
+    if len(itens) <= 1:
+        return [ideal(i) for i in itens]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(itens))) as ex:
+        return list(ex.map(ideal, itens))
 
 
 def _separar_por_orientacao_rapido(
@@ -1640,8 +1777,23 @@ def _separar_por_orientacao_rapido(
     if not fotos_para_analisar:
         return [], []
 
-    # Ordena primeiro pelas fotos de maior tamanho em bytes (retratos originais de estúdio têm mais dados que miniaturas)
-    candidatas_ordenadas = sorted(fotos_para_analisar, key=lambda item: item[2], reverse=True)
+    # Intercala todas as câmeras (prefixo de 4 caracteres) em round-robin para não ficar preso em 1 câmera só
+    por_cam = {}
+    for item in sorted(fotos_para_analisar, key=lambda x: x[2], reverse=True):
+        pref = item[0].name[:4].upper()
+        por_cam.setdefault(pref, []).append(item)
+    candidatas_ordenadas = []
+    grupos_cam = list(por_cam.values())
+    idx_cam = 0
+    while len(candidatas_ordenadas) < len(fotos_para_analisar):
+        adicionou = False
+        for g in grupos_cam:
+            if idx_cam < len(g):
+                candidatas_ordenadas.append(g[idx_cam])
+                adicionou = True
+        if not adicionou:
+            break
+        idx_cam += 1
     grupo_ideal = []
     grupo_reserva = []
     tams = list(tamanhos_necessarios or ["30X20"])
@@ -1682,6 +1834,7 @@ def avaliar_foto_para_molde(caminho, tam, molde, calib, ampliacao_maxima=1.2, me
     mw, mh = molde
     orientacao_foto = "Vertical" if H > W * 1.05 else ("Horizontal" if W > H * 1.05 else "Quadrada")
     orientacao_ideal = _orientacao_ideal_para_molde(W, H, tam, molde)
+    orientacao_preferida = orientacao_ideal and _orientacao_preferida(W, H, tam)
 
     rostos = base.get("rostos") or []
     if not rostos:
@@ -1746,7 +1899,8 @@ def avaliar_foto_para_molde(caminho, tam, molde, calib, ampliacao_maxima=1.2, me
         tag_pessoas = f"{qtd_pessoas} pessoas (Bloqueada p/ capa individual)"
 
     # 2. Orientação Ideal + Encaixe Pós-Corte (até 40 pts: 20 orientação + 20 encaixe)
-    pts_orientacao = 20.0 if orientacao_ideal else 0.0
+    # 20X20: horizontal/quadrada é a preferida (20); vertical é aceita (12)
+    pts_orientacao = 20.0 if orientacao_preferida else (12.0 if orientacao_ideal else 0.0)
 
     escala_preservada = min(1.0, ch / max(1.0, crop_h_ideal))
     olhos_y_pos_corte = (rosto["olhos_y"] - ct) / ch
@@ -1829,6 +1983,20 @@ def avaliar_foto_para_molde(caminho, tam, molde, calib, ampliacao_maxima=1.2, me
     aprovada_qualidade = aprovada_individual and (not estouro_luz) and (not baixo_contraste) and (not embacada)
     aviso_qualidade = " · ".join(avisos_qualidade)
 
+    pts_fundo = round(6.0 * float(base.get("fundo_limpo_score", 0.5)), 1)
+    if base.get("eh_pasta_studio") or float(base.get("fundo_limpo_score", 0.0)) >= 0.72:
+        pts_fundo += 8.0
+    tem_capelo = bool(base.get("tem_capelo", False))
+    tem_beca = bool(base.get("tem_beca", False))
+    if tem_capelo and tem_beca:
+        pts_fundo += 12.0
+    elif tem_beca:
+        pts_fundo += 5.0
+    elif not tem_capelo:
+        penalidade_descarte += 10.0
+    if not bool(base.get("rosto_de_frente", True)):
+        penalidade_descarte += 5.0
+
     nota_bruta = (
         pts_sozinha
         + pts_orientacao
@@ -1837,6 +2005,7 @@ def avaliar_foto_para_molde(caminho, tam, molde, calib, ampliacao_maxima=1.2, me
         + pts_nitidez
         + pts_frente
         + pts_luz
+        + pts_fundo
         - penalidade_descarte
     )
     if not aprovada_individual:
@@ -1846,7 +2015,7 @@ def avaliar_foto_para_molde(caminho, tam, molde, calib, ampliacao_maxima=1.2, me
 
     partes_resumo = [
         tag_pessoas,
-        orientacao_foto + (" (Ideal)" if orientacao_ideal else " (Adaptada)"),
+        orientacao_foto + (" (Ideal)" if orientacao_preferida else (" (Aceita)" if orientacao_ideal else " (Adaptada)")),
         f"Encaixe {encaixe_pct}%",
         f"Rosto {densidade_rosto_px}px",
     ]
@@ -1860,6 +2029,7 @@ def avaliar_foto_para_molde(caminho, tam, molde, calib, ampliacao_maxima=1.2, me
         "qtd_pessoas": qtd_pessoas,
         "orientacao": orientacao_foto,
         "orientacao_ideal": orientacao_ideal,
+        "orientacao_preferida": orientacao_preferida,
         "encaixe_pct": encaixe_pct,
         "nitidez": round(var_lap, 1),
         "nitidez_score": nitidez_score,
@@ -1879,6 +2049,97 @@ def avaliar_foto_para_molde(caminho, tam, molde, calib, ampliacao_maxima=1.2, me
         "caixa": list(caixa),
         "resumo": " · ".join(partes_resumo),
     }
+
+
+# As 7 melhores (de cada pasta) ficam copiadas aqui, no disco do PC: as telas de escolha e de
+# revisão leem daqui em vez do servidor/Drive, sem travar nem piscar esperando a rede.
+PASTA_OPCOES_LOCAIS = Path(tempfile.gettempdir()) / "capaz_7_melhores"
+DIAS_GUARDAR_OPCOES_LOCAIS = 7
+
+
+def copia_local_da_opcao(caminho_original):
+    """Caminho da cópia temporária desta foto (existindo ou não)."""
+    norm = _norm_caminho_rapido(caminho_original)
+    h = hashlib.md5(norm.encode("utf-8", errors="ignore")).hexdigest()[:16]
+    return PASTA_OPCOES_LOCAIS / h[:2] / f"{h}{Path(str(caminho_original)).suffix.lower()}"
+
+
+def caminho_para_ler(caminho_original):
+    """Cópia local se já existe; senão o original. Não toca na rede quando a cópia existe."""
+    if not caminho_original:
+        return caminho_original
+    local = copia_local_da_opcao(caminho_original)
+    try:
+        if local.is_file() and local.stat().st_size > 0:
+            return local
+    except OSError:
+        pass
+    return Path(caminho_original)
+
+
+def opcao_existe(caminho_original):
+    """Foto candidata disponível? Olha primeiro a cópia local (rápido) e só depois a rede."""
+    if not caminho_original:
+        return False
+    try:
+        if copia_local_da_opcao(caminho_original).is_file():
+            return True
+        return Path(caminho_original).is_file()
+    except OSError:
+        return False
+
+
+def instalar_opcoes_locais(candidatas, tamanho_esperado=None):
+    """
+    Copia as fotos candidatas para PASTA_OPCOES_LOCAIS (só as que faltam ou mudaram).
+    Cada candidata ganha 'caminho_local'; 'caminho' continua sendo o original (é a chave da escolha).
+    """
+    validas = [c for c in (candidatas or []) if isinstance(c, dict) and c.get("caminho")]
+    if len(validas) > 1:
+        # Em paralelo: no Google Drive cada cópia é um download de 6-8 MB
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(validas))) as ex:
+            list(ex.map(lambda c: instalar_opcoes_locais([c], tamanho_esperado), validas))
+        return
+    for cand in validas:
+        origem = Path(cand["caminho"])
+        local = copia_local_da_opcao(origem)
+        try:
+            st_o = origem.stat()
+            if not (local.is_file() and local.stat().st_size == st_o.st_size):
+                local.parent.mkdir(parents=True, exist_ok=True)
+                temp = local.with_name(local.name + f".{os.getpid()}.{threading.get_ident()}.parcial")
+                shutil.copyfile(origem, temp)
+                if temp.stat().st_size != st_o.st_size:
+                    temp.unlink(missing_ok=True)
+                    continue
+                os.replace(temp, local)
+            cand["caminho_local"] = str(local)
+        except OSError:
+            if local.is_file():
+                cand["caminho_local"] = str(local)
+
+
+def limpar_opcoes_locais_antigas(dias=DIAS_GUARDAR_OPCOES_LOCAIS):
+    """Apaga as cópias das fotos dos formandos (7 melhores e cópias leves) com mais de `dias` dias."""
+    apagadas = 0
+    for pasta in (PASTA_OPCOES_LOCAIS, PASTA_PROXIES_ANALISE):
+        apagadas += _apagar_antigos(pasta, dias)
+    return apagadas
+
+
+def _apagar_antigos(pasta, dias):
+    if not pasta.is_dir():
+        return 0
+    limite = datetime.datetime.now().timestamp() - dias * 86400
+    apagadas = 0
+    for arq in list(pasta.rglob("*")):
+        try:
+            if arq.is_file() and arq.stat().st_mtime < limite:  # 7 dias desde que a cópia foi feita
+                arq.unlink()
+                apagadas += 1
+        except OSError:
+            pass
+    return apagadas
 
 
 def _copiar_foto_campea_rapido(origem, destino, rosto_detectado=None):
@@ -1923,19 +2184,26 @@ def _copiar_foto_campea_rapido(origem, destino, rosto_detectado=None):
 
     if not ja_copiado_identico:
         copiou_direto = False
+        # Lê da cópia temporária no PC quando existe (mesmo arquivo, sem esperar a rede).
+        fonte_p = caminho_para_ler(origem_p)
         if origem_p.suffix.lower() in (".jpg", ".jpeg"):
             try:
-                with Image.open(origem_p) as im_check:
+                with Image.open(fonte_p) as im_check:
                     orientacao = im_check.getexif().get(0x0112, 1)
                     modo = im_check.mode
                 if orientacao == 1 and modo == "RGB":
-                    shutil.copy2(origem_p, destino_p)
+                    shutil.copyfile(fonte_p, destino_p)
+                    try:
+                        st_m = origem_p.stat()
+                        os.utime(destino_p, ns=(st_m.st_atime_ns, st_m.st_mtime_ns))
+                    except OSError:
+                        pass
                     copiou_direto = True
             except Exception:
                 copiou_direto = False
 
         if not copiou_direto:
-            img_campea, icc_c, dpi_c = abrir_foto(origem_p)
+            img_campea, icc_c, dpi_c = abrir_foto(fonte_p)
             salvar_jpg(img_campea.convert("RGB"), destino_p, icc_c, dpi_c or DPI_MOLDE)
 
     # Atualiza o cache de destino e o cache de rosto para o arquivo na pasta FOTO (evita rodar YuNet na Revisão)
@@ -1962,7 +2230,9 @@ def _assinatura_subpasta(itens_com_stat, tamanhos_necessarios, cfg, calib):
     Gera assinatura determinística da subpasta em O(N) sem novas chamadas .stat() no disco,
     permitindo carregamento instantâneo (0ms) via `cache_analise_subpastas.json` quando nada mudou.
     """
-    partes = ["v5_face1_1024px", ",".join(tamanhos_necessarios), str(cfg.get("ampliacao_maxima", 1.2))]
+    partes = ["v7_studio_capelo", ",".join(tamanhos_necessarios), str(cfg.get("ampliacao_maxima", 1.2))]
+    if perfil_capas is not None and perfil_capas.tem_perfil():
+        partes.append("boas_ousadas1:" + str(perfil_capas.PERFIL_FILE.stat().st_mtime_ns))
     for tam in tamanhos_necessarios:
         molde = cfg["moldes"].get(tam, MOLDES_PADRAO.get(tam, (3874, 3012)))
         c_tam = (calib or {}).get(tam, CALIBRACAO_PADRAO)
@@ -1987,12 +2257,17 @@ def _listar_imagens_subpasta_com_stat(pasta_aluno):
                 sub_dirs = []
                 for entry in it:
                     nome = entry.name
-                    if nome.startswith(("_", ".")):
-                        continue
                     try:
                         if entry.is_dir(follow_symlinks=False):
+                            # Pastas técnicas (_ORIGINAIS, .cache...) e ALBUM APROVAÇAO ficam de fora.
+                            if pasta_ignorada_nas_fotos(nome):
+                                continue
                             sub_dirs.append(entry.path)
                         elif entry.is_file(follow_symlinks=False):
+                            # Fotos da câmera começam com "_" (_O7A0021.JPG, _MG_1234.JPG): antes eram
+                            # ignoradas e a pasta parecia ter só 1 foto. Só pula "._x" (Mac) e ocultos.
+                            if nome.startswith((".", "~$")):
+                                continue
                             suf = os.path.splitext(nome)[1].lower()
                             if suf in EXTENSOES:
                                 st = entry.stat(follow_symlinks=False)
@@ -2128,6 +2403,7 @@ def _processar_subpasta_worker(tarefa):
     cfg_serial = tarefa["cfg_serial"]
     calib = tarefa["calib"]
     usar_copia_leve = bool(tarefa.get("usar_copia_leve_local", True))
+    aviso_cb = tarefa.get("aviso_cb")  # mostra na tela em que foto está (no Drive cada foto demora)
 
     pasta_fotos = Path(cfg_serial["fotos"])
     cfg_local = {
@@ -2166,7 +2442,17 @@ def _processar_subpasta_worker(tarefa):
     cache_an = _carregar_cache_analise_subpastas()
     subpastas_cache = cache_an.get("_subpastas") or {}
     norm_sub = _norm_caminho_rapido(sub)
+
+    # Formando com várias pastas (COLAÇÃO, ENSAIO...): as 7 melhores saem também POR PASTA.
+    grupos_sub = {}
+    for item_g in itens_sub:
+        grupos_sub.setdefault(grupo_da_foto(item_g[0], sub), []).append(item_g)
+    varias_pastas = len(grupos_sub) >= 2
+    copiar_local = bool(tarefa.get("copiar_opcoes_local", True))
+
     assinatura_atual = _assinatura_subpasta(itens_sub, tamanhos_necessarios, cfg_local, calib)
+    if varias_pastas:
+        assinatura_atual += ";porpasta1;" + "|".join(sorted(grupos_sub))
     reg_sub_cache = subpastas_cache.get(norm_sub)
 
     opcoes_aluno = {}
@@ -2184,6 +2470,8 @@ def _processar_subpasta_worker(tarefa):
         escolhidas_aluno = reg_sub_cache["escolhidas"]
         avisos_aluno = list(reg_sub_cache.get("avisos") or [])
         candidatas_por_tam = reg_sub_cache.get("candidatas_por_tam") or {}
+        por_pasta_cache = reg_sub_cache.get("candidatas_por_pasta") or {}
+        ousadas_cache = reg_sub_cache.get("ousadas_por_tam") or {}
         rostos_campeas = reg_sub_cache.get("rostos_campeas") or {}
 
         for tam, campea in escolhidas_aluno.items():
@@ -2206,14 +2494,30 @@ def _processar_subpasta_worker(tarefa):
                 except Exception:
                     pass
             chave_op = f"{ch_aluno}|{tam}"
+            cands_tam = [dict(c) for c in candidatas_por_tam.get(tam, [campea])]
+            por_pasta_tam = {
+                rot: [dict(c) for c in lista]
+                for rot, lista in (por_pasta_cache.get(tam) or {}).items()
+            }
+            ousadas_tam = [dict(c) for c in ousadas_cache.get(tam) or []]
+            if copiar_local:
+                instalar_opcoes_locais(cands_tam)
+                instalar_opcoes_locais(ousadas_tam)
+                if not _eh_caminho_lento(sub):  # no Drive as listas por pasta usam as cópias leves
+                    for lista in por_pasta_tam.values():
+                        instalar_opcoes_locais(lista)
+            automatica = (cands_tam[0].get("caminho") if cands_tam else None) or campea["caminho"]
             opcoes_aluno[chave_op] = {
                 "nome": nome_aluno,
                 "tamanho": tam,
                 "subpasta": str(sub),
                 "arquivo_destino": str(destino),
                 "escolhida": campea["caminho"],
+                "automatica": automatica,
                 "aviso_revisao": campea.get("aviso_revisao", ""),
-                "candidatas": candidatas_por_tam.get(tam, [campea]),
+                "candidatas": cands_tam,
+                "ousadas": ousadas_tam,
+                "candidatas_por_pasta": por_pasta_tam,
             }
 
         return {
@@ -2258,76 +2562,151 @@ def _processar_subpasta_worker(tarefa):
     fotos_analisadas_sub = 0
     proxies_usados_sub = 0
 
-    alvo_top_sub = min(MAX_FOTOS_POR_ONDA_SUBPASTA, len(itens_sub))
+    alvo_top_sub = min(MAX_FOTOS_ANALISE_BOAS_OUSADAS, len(itens_sub))
     # Só pula a análise de novas fotos se já tiver as candidatas com EXATAMENTE 1 ROSTO e orientação ideal
-    precisa_analisar_novas = not _ja_tem_candidatas_excelentes(
+    def _qtd_individuais(metricas):
+        return sum(
+            1 for m in metricas.values()
+            if (m or {}).get("rostos") and int((m or {}).get("qtd_pessoas", len((m or {}).get("rostos") or []))) == 1
+        )
+
+    precisa_analisar_novas = _qtd_individuais(metricas_por_arquivo) < alvo_top_sub or not _ja_tem_candidatas_excelentes(
         metricas_por_arquivo, tamanhos_necessarios, cfg_local, calib, min_candidatas=alvo_top_sub
     )
 
-    if fotos_para_analisar and precisa_analisar_novas:
-        # Separa primeiro as fotos na orientação ideal, mas mantém todas disponíveis caso as primeiras tenham >1 pessoa
-        grupo_ideal, grupo_reserva = _separar_por_orientacao_rapido(
-            fotos_para_analisar,
-            tamanhos_necessarios,
-            cfg_local["moldes"],
-            max_orientacao_ideal=max(MAX_TRIAGEM_ORIENTACAO_CABECALHO, len(fotos_para_analisar)),
-        )
-
-        # Analisa identificando PRIMEIRO OS ROSTOS: só para quando reunir candidatas individuais (1 única pessoa)
-        for idx_cand, (arq, mtime_ns, fsize, ch_an, ch_rosto) in enumerate(grupo_ideal, 1):
-            try:
-                m_base = _extrair_metricas_base_foto(
-                    arq, mtime_ns, fsize, usar_copia_leve=usar_copia_leve
-                )
-                metricas_por_arquivo[str(arq)] = m_base
-                novas_metricas[ch_an] = m_base
-                rostos_l = (m_base or {}).get("rostos") or []
-                novos_rostos[ch_rosto] = rostos_l[0] if rostos_l else None
-                fotos_analisadas_sub += 1
-                if usar_copia_leve and (m_base or {}).get("proxy_local"):
-                    proxies_usados_sub += 1
-            except Exception:
-                pass
-
-            qtd_individuais_ate_agora = sum(
-                1 for m in metricas_por_arquivo.values()
-                if bool((m or {}).get("rostos")) and int((m or {}).get("qtd_pessoas", len((m or {}).get("rostos") or []))) == 1
-            )
-            if qtd_individuais_ate_agora >= alvo_top_sub and _ja_tem_candidatas_excelentes(
-                metricas_por_arquivo, tamanhos_necessarios, cfg_local, calib, min_candidatas=alvo_top_sub
-            ):
-                break
-
-        # Se ainda faltam fotos individuais (1 única pessoa) para completar as 7 opções, analisa o grupo reserva
-        qtd_individuais_total = sum(
-            1 for m in metricas_por_arquivo.values()
-            if bool((m or {}).get("rostos")) and int((m or {}).get("qtd_pessoas", len((m or {}).get("rostos") or []))) == 1
-        )
-        faltam_individuais = max(0, MAX_FOTOS_POR_ONDA_SUBPASTA - qtd_individuais_total)
-        if faltam_individuais > 0 and grupo_reserva:
-            for arq, mtime_ns, fsize, ch_an, ch_rosto in grupo_reserva:
+    def _analisar_fotos(fotos_para_analisar, metricas_por_arquivo, alvo_top_sub, precisa_analisar_novas):
+        nonlocal fotos_analisadas_sub, proxies_usados_sub
+        com_mini = [f for f in fotos_para_analisar if str(f[0]) in com_miniatura]
+        if com_mini and len(com_mini) >= 0.8 * len(fotos_para_analisar):
+            # Miniaturas do Drive já no PC: analisa TODAS as fotos (rápido, sem baixar nada); as poucas
+            # sem miniatura ficam de fora para não baixar fotos inteiras.
+            if aviso_cb:
+                aviso_cb(f"{nome_aluno}: analisando as {len(com_mini)} fotos pelas miniaturas do Drive...")
+            for arq, mtime_ns, fsize, ch_an, ch_rosto in com_mini:
                 try:
-                    m_base = _extrair_metricas_base_foto(
-                        arq, mtime_ns, fsize, usar_copia_leve=usar_copia_leve
-                    )
+                    m_base = _extrair_metricas_base_foto(arq, mtime_ns, fsize, usar_copia_leve=True)
                     metricas_por_arquivo[str(arq)] = m_base
                     novas_metricas[ch_an] = m_base
                     rostos_l = (m_base or {}).get("rostos") or []
                     novos_rostos[ch_rosto] = rostos_l[0] if rostos_l else None
                     fotos_analisadas_sub += 1
-                    if usar_copia_leve and (m_base or {}).get("proxy_local"):
-                        proxies_usados_sub += 1
-                    if len(rostos_l) == 1:
-                        qtd_individuais_total += 1
-                        if qtd_individuais_total >= MAX_FOTOS_POR_ONDA_SUBPASTA:
-                            break
+                    proxies_usados_sub += 1
                 except Exception:
                     pass
+            return
+        if fotos_para_analisar and precisa_analisar_novas:
+            # Separa as fotos na orientação ideal EM ONDAS (maiores primeiro): lê o cabeçalho de um punhado,
+            # analisa, e só lê a próxima onda se ainda faltarem candidatas. No Google Drive (G:) ler o cabeçalho
+            # baixa a foto inteira (~2-3 s cada): ler as 400 fotos de uma vez levava 14 min para usar só ~25.
+            ordenadas = sorted(fotos_para_analisar, key=lambda item: item[2], reverse=True)
+            tams_onda = list(tamanhos_necessarios or ["30X20"])
+            grupo_reserva = []
+            limite_reserva = max(4, len(ordenadas) // 2)
+            tam_onda = max(MAX_TRIAGEM_ORIENTACAO_CABECALHO, alvo_top_sub * 2)
+            pos_onda = 0
+            pronto = False
+            while pos_onda < len(ordenadas) and not pronto:
+                onda = ordenadas[pos_onda:pos_onda + tam_onda]
+                pos_onda += len(onda)
+                if aviso_cb:
+                    aviso_cb(f"{nome_aluno}: lendo fotos {pos_onda - len(onda) + 1}-{pos_onda} de {len(ordenadas)}"
+                             + (" (baixando do Drive)" if _eh_caminho_lento(sub) else "") + "...")
+                grupo_ideal = []
+                for item, eh_ideal in zip(onda, _orientacoes_ideais_em_paralelo(onda, tams_onda)):
+                    if eh_ideal:
+                        grupo_ideal.append(item)
+                    elif len(grupo_reserva) < limite_reserva:
+                        grupo_reserva.append(item)
+
+                # Analisa identificando PRIMEIRO OS ROSTOS: só para quando reunir candidatas individuais (1 única pessoa)
+                for arq, mtime_ns, fsize, ch_an, ch_rosto in grupo_ideal:
+                    try:
+                        m_base = _extrair_metricas_base_foto(
+                            arq, mtime_ns, fsize, usar_copia_leve=usar_copia_leve
+                        )
+                        metricas_por_arquivo[str(arq)] = m_base
+                        novas_metricas[ch_an] = m_base
+                        rostos_l = (m_base or {}).get("rostos") or []
+                        novos_rostos[ch_rosto] = rostos_l[0] if rostos_l else None
+                        fotos_analisadas_sub += 1
+                        if usar_copia_leve and (m_base or {}).get("proxy_local"):
+                            proxies_usados_sub += 1
+                    except Exception:
+                        pass
+
+                    qtd_individuais_ate_agora = sum(
+                        1 for m in metricas_por_arquivo.values()
+                        if bool((m or {}).get("rostos")) and int((m or {}).get("qtd_pessoas", len((m or {}).get("rostos") or []))) == 1
+                    )
+                    if qtd_individuais_ate_agora >= alvo_top_sub and _ja_tem_candidatas_excelentes(
+                        metricas_por_arquivo, tamanhos_necessarios, cfg_local, calib, min_candidatas=alvo_top_sub
+                    ):
+                        pronto = True
+                        break
+
+            # Se ainda faltam fotos individuais (1 única pessoa) para completar as 7 opções, analisa o grupo reserva
+            qtd_individuais_total = sum(
+                1 for m in metricas_por_arquivo.values()
+                if bool((m or {}).get("rostos")) and int((m or {}).get("qtd_pessoas", len((m or {}).get("rostos") or []))) == 1
+            )
+            faltam_individuais = max(0, alvo_top_sub - qtd_individuais_total)
+            if faltam_individuais > 0 and grupo_reserva:
+                for arq, mtime_ns, fsize, ch_an, ch_rosto in grupo_reserva:
+                    try:
+                        m_base = _extrair_metricas_base_foto(
+                            arq, mtime_ns, fsize, usar_copia_leve=usar_copia_leve
+                        )
+                        metricas_por_arquivo[str(arq)] = m_base
+                        novas_metricas[ch_an] = m_base
+                        rostos_l = (m_base or {}).get("rostos") or []
+                        novos_rostos[ch_rosto] = rostos_l[0] if rostos_l else None
+                        fotos_analisadas_sub += 1
+                        if usar_copia_leve and (m_base or {}).get("proxy_local"):
+                            proxies_usados_sub += 1
+                        if len(rostos_l) == 1:
+                            qtd_individuais_total += 1
+                            if qtd_individuais_total >= alvo_top_sub:
+                                break
+                    except Exception:
+                        pass
+
+
+    # Pasta no Google Drive (G:): baixa só as miniaturas de 1024 px (~65 KB) de TODAS as fotos que faltam
+    com_miniatura = set()
+    if (fotos_para_analisar and usar_copia_leve and drive_miniaturas is not None
+            and drive_miniaturas.disponivel_para(sub)):
+        try:
+            if aviso_cb:
+                aviso_cb(f"{nome_aluno}: pegando as miniaturas das {len(fotos_para_analisar)} fotos no Drive...")
+            drive_miniaturas.preparar(
+                [(f[0], f[1], f[2]) for f in fotos_para_analisar], caminho_copia_leve, pasta=sub,
+                aviso=(lambda n, t: aviso_cb(f"{nome_aluno}: miniaturas {n} de {t}...")) if aviso_cb else None,
+            )
+            com_miniatura = {str(f[0]) for f in fotos_para_analisar if caminho_copia_leve(f[0], f[1], f[2])}
+        except Exception:
+            com_miniatura = set()
+
+    if not varias_pastas:
+        _analisar_fotos(fotos_para_analisar, metricas_por_arquivo, alvo_top_sub, precisa_analisar_novas)
+    else:
+        # Cada pasta do formando é analisada até ter as SUAS 7 candidatas.
+        for rot_g, itens_g in grupos_sub.items():
+            caminhos_g = {str(a) for a, _, _ in itens_g}
+            metricas_g = {k: v for k, v in metricas_por_arquivo.items() if k in caminhos_g}
+            fotos_g = [f for f in fotos_para_analisar if str(f[0]) in caminhos_g]
+            alvo_g = min(MAX_FOTOS_ANALISE_BOAS_OUSADAS, len(itens_g))
+            precisa_g = _qtd_individuais(metricas_g) < alvo_g or not _ja_tem_candidatas_excelentes(
+                metricas_g, tamanhos_necessarios, cfg_local, calib, min_candidatas=alvo_g
+            )
+            _analisar_fotos(fotos_g, metricas_g, alvo_g, precisa_g)
+            metricas_por_arquivo.update(metricas_g)
 
     # 2) Avalia cada tamanho exigido pelo plano identificando PRIMEIRO 1 ROSTO ÚNICO e bloqueando >1 pessoa
     escolhidas_aluno = {}
     avisos_aluno = []
     candidatas_por_tam = {}
+    candidatas_por_pasta_tam = {}
+    ousadas_por_tam = {}
     rostos_campeas = {}
 
     for tam in tamanhos_necessarios:
@@ -2362,6 +2741,7 @@ def _processar_subpasta_worker(tarefa):
                 1 if a.get("valida") else 0,
                 -abs(int(a.get("qtd_pessoas") or 99) - 1),
                 1 if a.get("orientacao_ideal") else 0,
+            1 if a.get("orientacao_preferida", a.get("orientacao_ideal")) else 0,
                 int(a.get("encaixe_pct", 0)),
                 int(a.get("densidade_rosto_px", 0)),
                 1 if a.get("aprovada_qualidade") else 0,
@@ -2377,6 +2757,35 @@ def _processar_subpasta_worker(tarefa):
             avaliacoes_ordenadas = individuais_validas + outras_reserva
         else:
             avaliacoes_ordenadas = avaliacoes
+
+        # 7 BOAS (mais parecidas com as capas já feitas) + 7 OUSADAS (diferentes das boas, mas com jeito de capa)
+        ousadas = []
+        if perfil_capas is not None and perfil_capas.tem_perfil():
+            try:
+                if aviso_cb:
+                    aviso_cb(f"{nome_aluno}: comparando com as capas prontas ({tam})...")
+                analisar_cena = avaliacoes_ordenadas[:45]
+                vetores = []
+                for av in analisar_cena:
+                    if not (av.get("valida") and av.get("qtd_pessoas") == 1):
+                        vetores.append(None)
+                        continue
+                    m_av = metricas_por_arquivo.get(str(av["caminho"])) or {}
+                    try:
+                        v, ch_cena = perfil_capas.impressao_candidata(
+                            av["caminho"], av["caixa"], int(m_av.get("W") or 1), int(m_av.get("H") or 1),
+                            proxy=m_av.get("proxy_local"), ler_original=caminho_para_ler,
+                        )
+                        av["cena"] = ch_cena
+                        vetores.append(v)
+                    except Exception:
+                        vetores.append(None)
+                boas, ousadas = perfil_capas.separar_boas_e_ousadas(analisar_cena, vetores)
+                if boas:
+                    ids = {id(a) for a in boas}
+                    avaliacoes_ordenadas = boas + [a for a in avaliacoes_ordenadas if id(a) not in ids]
+            except Exception:
+                ousadas = []
 
         campea = dict(avaliacoes_ordenadas[0])
         if int(campea.get("qtd_pessoas") or 0) > 1:
@@ -2417,12 +2826,30 @@ def _processar_subpasta_worker(tarefa):
             ch_d = f"{norm_d}|{st_d.st_mtime_ns}|{st_d.st_size}"
             novos_destinos[norm_d] = {"chave_orig": ch_o, "chave_dest": ch_d, "rosto": rosto_campea}
             if rosto_campea is not None:
-                novos_rostos[ch_d] = rosto_c if "rosto_c" in locals() else rosto_campea
+                novos_rostos[ch_d] = rosto_campea
         except Exception:
             pass
 
         top_candidatas = avaliacoes_ordenadas[:7]
+        por_pasta_tam = {}
+        if varias_pastas:
+            for av_p in avaliacoes_ordenadas:
+                rot_p = grupo_da_foto(av_p.get("caminho"), sub)
+                lista_p = por_pasta_tam.setdefault(rot_p, [])
+                if len(lista_p) < 7:
+                    lista_p.append(av_p)
+            por_pasta_tam = {
+                k: por_pasta_tam[k] for k in sorted(por_pasta_tam, key=lambda r: (prioridade_pasta_capa(r), chave(r)))
+            }
+        if copiar_local:
+            instalar_opcoes_locais(top_candidatas)
+            instalar_opcoes_locais(ousadas)
+            if not _eh_caminho_lento(sub):  # no Drive as listas por pasta usam as cópias leves
+                for lista_p in por_pasta_tam.values():
+                    instalar_opcoes_locais(lista_p)
         candidatas_por_tam[tam] = top_candidatas
+        candidatas_por_pasta_tam[tam] = por_pasta_tam
+        ousadas_por_tam[tam] = ousadas
         chave_op = f"{ch_aluno}|{tam}"
         opcoes_aluno[chave_op] = {
             "nome": nome_aluno,
@@ -2430,8 +2857,11 @@ def _processar_subpasta_worker(tarefa):
             "subpasta": str(sub),
             "arquivo_destino": str(destino),
             "escolhida": campea["caminho"],
+            "automatica": campea["caminho"],
             "aviso_revisao": campea.get("aviso_revisao", ""),
             "candidatas": top_candidatas,
+            "ousadas": ousadas,
+            "candidatas_por_pasta": por_pasta_tam,
         }
         escolhidas_aluno[tam] = campea
 
@@ -2441,8 +2871,15 @@ def _processar_subpasta_worker(tarefa):
         "escolhidas": escolhidas_aluno,
         "avisos": avisos_aluno,
         "candidatas_por_tam": candidatas_por_tam,
+        "candidatas_por_pasta": candidatas_por_pasta_tam,
+        "ousadas_por_tam": ousadas_por_tam,
         "rostos_campeas": rostos_campeas,
     }
+    if perfil_capas is not None:
+        try:
+            perfil_capas.salvar_cache()
+        except Exception:
+            pass
 
     return {
         "idx_sub": idx_sub,
@@ -2480,6 +2917,91 @@ PASTAS_IGNORADAS_SUBPASTAS = {
 }
 
 
+# Palavras de pastas que são PARTES das fotos de um formando (não nomes de pessoas).
+PALAVRAS_PASTA_PARTE = {
+    "colacao", "colaçao", "colação", "ensaio", "ensaios", "baile", "culto", "missa", "festa",
+    "fotos", "foto", "selecao", "seleção", "selecoes", "seleções", "selecionadas", "escolhidas",
+    "estudio", "estúdio", "externa", "externas", "interna", "beca", "toga", "cerimonia", "cerimônia",
+    "familia", "família", "amigos", "capa", "capas", "editadas", "editada", "tratadas", "originais",
+    "raw", "jpg", "jpeg", "parte", "dia", "camera", "cam", "extra", "extras", "making", "of",
+    "outorga", "juramento", "recepcao", "recepção", "palco", "individual", "individuais", "grupo",
+    "turma", "posadas", "espontaneas", "espontâneas", "album", "álbum", "pos", "pós", "venda",
+    "studio", "aprovacao", "aprovaçao", "aprovação",
+}
+
+
+def _sem_acento(texto):
+    return unicodedata.normalize("NFKD", str(texto)).encode("ascii", "ignore").decode("ascii").lower()
+
+
+def pasta_ignorada_nas_fotos(nome):
+    """ALBUM APROVAÇAO (o álbum pronto) e pastas técnicas não entram na escolha da foto da capa."""
+    n = _sem_acento(nome)
+    return n.startswith(("_", ".")) or "aprovac" in n or n in PASTAS_IGNORADAS_SUBPASTAS
+
+
+def prioridade_pasta_capa(nome):
+    """Ordem das pastas na tela: STUDIO > Seleções > EXTERNA > outras > COLAÇÃO/MISSA (muita gente junto)."""
+    n = _sem_acento(nome)
+    if "studio" in n or "estudio" in n:
+        return 0
+    if "selec" in n:
+        return 1
+    if "extern" in n:
+        return 2
+    if "colac" in n or "missa" in n or "culto" in n:
+        return 4
+    return 3
+
+
+def _parece_pasta_de_parte(nome):
+    """True quando o nome da pasta é uma PARTE das fotos (COLAÇÃO, ENSAIO, FOTOS 2, 25.09...) e não uma pessoa."""
+    norm = unicodedata.normalize("NFKD", str(nome)).encode("ascii", "ignore").decode("ascii").lower()
+    palavras = re.findall(r"[a-z]+", norm)
+    if not palavras:
+        return True  # só números/datas
+    sem_acento_parte = {
+        unicodedata.normalize("NFKD", p).encode("ascii", "ignore").decode("ascii") for p in PALAVRAS_PASTA_PARTE
+    }
+    if any(p in sem_acento_parte for p in palavras):
+        return True
+    return len([p for p in palavras if len(p) >= 2]) < 2
+
+
+def _subpastas_diretas(pasta_p):
+    filhas = []
+    try:
+        with os.scandir(pasta_p) as it:
+            for e in it:
+                if e.name.startswith(("_", ".")) or e.name.lower() in PASTAS_IGNORADAS_SUBPASTAS:
+                    continue
+                if e.is_dir(follow_symlinks=False):
+                    filhas.append(Path(e.path))
+    except OSError:
+        pass
+    return filhas
+
+
+def _todas_sao_partes(filhas):
+    return bool(filhas) and all(_parece_pasta_de_parte(f.name) for f in filhas)
+
+
+def grupo_da_foto(caminho, pasta_aluno):
+    """Rótulo da pasta (dentro do formando) de onde a foto veio: 'COLAÇÃO', 'ENSAIO'... ou o nome do formando."""
+    try:
+        rel = Path(caminho).resolve().relative_to(Path(pasta_aluno).resolve())
+        partes = rel.parts[:-1]
+    except Exception:
+        try:
+            rel = os.path.relpath(str(caminho), str(pasta_aluno))
+            partes = Path(rel).parts[:-1]
+        except Exception:
+            partes = ()
+    if partes and partes[0] not in ("..",):
+        return partes[0]
+    return "Fotos soltas"
+
+
 def _tem_imagens_diretas(pasta_p):
     try:
         with os.scandir(pasta_p) as it:
@@ -2514,21 +3036,22 @@ def _descobrir_subpastas_formandos(pasta_mae):
     except OSError:
         return []
 
+    # A pasta escolhida já é de UM formando com várias pastas dentro (COLAÇÃO, ENSAIO, BAILE...):
+    # antes cada pasta virava um "formando" chamado Colação/Ensaio. Agora é um formando só.
+    if _todas_sao_partes(nivel1) and _listar_imagens_subpasta_com_stat(pasta_p):
+        return [pasta_p]
+
     for d1 in nivel1:
         if _tem_imagens_diretas(d1):
             subpastas.append(d1)
             continue
         # Se não tem fotos diretas, verifica se é uma pasta de turma/curso com subpastas de alunos dentro
-        filhas = []
-        try:
-            with os.scandir(d1) as it2:
-                for e2 in it2:
-                    if e2.name.startswith(("_", ".")) or e2.name.lower() in PASTAS_IGNORADAS_SUBPASTAS:
-                        continue
-                    if e2.is_dir(follow_symlinks=False):
-                        filhas.append(Path(e2.path))
-        except OSError:
-            pass
+        filhas = _subpastas_diretas(d1)
+        if len(filhas) >= 2 and _todas_sao_partes(filhas):
+            # Formando com várias pastas (COLAÇÃO, ENSAIO...) → um formando só, opções divididas por pasta.
+            if _listar_imagens_subpasta_com_stat(d1):
+                subpastas.append(d1)
+            continue
         if len(filhas) >= 2:
             for d2 in filhas:
                 if _listar_imagens_subpasta_com_stat(d2):
@@ -2553,8 +3076,12 @@ def escolher_melhores_fotos_subpastas(
     limite_cpu_pct=None,
     usar_gpu_opencl=None,
     usar_copia_leve_local=None,
+    formandos=None,
 ):
     """
+    formandos (opcional, vindo do organizador): [{"nome", "pasta", "plano", "curso"}] — usa a pasta do
+    Drive de cada aluno direto, com o nome/plano/curso da planilha, sem procurar subpastas em pasta_subpastas.
+
     Divide as subpastas dos formandos entre os núcleos da CPU permitidos pelo limite de hardware
     (`limite_cpu_pct`) usando `ThreadPoolExecutor` (com liberação de GIL C++ no OpenCV/YuNet) + GPU OpenCL:
       1. Faz primeiro uma SEPARAÇÃO RÁPIDA POR ORIENTAÇÃO via cabeçalho (< 0.08ms/foto, sem decodificar),
@@ -2562,8 +3089,9 @@ def escolher_melhores_fotos_subpastas(
       2. Identifica primeiro os rostos e prioriza estritamente fotos com 1 única pessoa (`qtd_pessoas == 1`).
       3. Copia em resolução ORIGINAL apenas a foto campeã escolhida para a pasta FOTO.
     """
-    pasta_mae = Path(pasta_subpastas)
-    if not pasta_mae.is_dir():
+    formandos = [f for f in (formandos or []) if isinstance(f, dict) and f.get("pasta")]
+    pasta_mae = Path(pasta_subpastas) if pasta_subpastas else (Path(formandos[0]["pasta"]) if formandos else Path("."))
+    if not formandos and not pasta_mae.is_dir():
         raise FileNotFoundError("Pasta de subpastas dos formandos não encontrada: " + str(pasta_mae))
 
     if calib is None:
@@ -2579,6 +3107,10 @@ def escolher_melhores_fotos_subpastas(
     )
 
     cfg["fotos"].mkdir(parents=True, exist_ok=True)
+    try:
+        limpar_opcoes_locais_antigas()
+    except Exception:
+        pass
     if usar_copia_leve:
         try:
             PASTA_PROXIES_ANALISE.mkdir(parents=True, exist_ok=True)
@@ -2605,14 +3137,23 @@ def escolher_melhores_fotos_subpastas(
     destinos_map = cache_an.setdefault("_destinos_copiados", {})
     _salvar_cache_analise_subpastas()
 
-    subpastas = _descobrir_subpastas_formandos(pasta_mae)
-    if subpastas:
-        try:
-            gravar_config({"subpastas_fotos_dir": str(pasta_mae)})
-        except Exception:
-            pass
+    forcados = {}
+    if formandos:
+        subpastas = []
+        for f in formandos:
+            sub_f = Path(f["pasta"])
+            if sub_f.is_dir():
+                subpastas.append(sub_f)
+                forcados[str(sub_f)] = f
     else:
-        subpastas = [pasta_mae]
+        subpastas = _descobrir_subpastas_formandos(pasta_mae)
+        if subpastas:
+            try:
+                gravar_config({"subpastas_fotos_dir": str(pasta_mae)})
+            except Exception:
+                pass
+        else:
+            subpastas = [pasta_mae]
 
     mapa_planos = {}
     mapa_cursos = {}
@@ -2648,19 +3189,22 @@ def escolher_melhores_fotos_subpastas(
 
     tarefas = []
     for idx_sub, sub in enumerate(subpastas, 1):
-        bruto_pasta = sub.name if sub != pasta_mae else pasta_mae.name
+        forcado = forcados.get(str(sub)) or {}
+        bruto_pasta = forcado.get("nome") or (sub.name if sub != pasta_mae else pasta_mae.name)
         plano_inferido_pasta = extrair_plano_do_texto(bruto_pasta)
         nome_aluno = formatar_nome(bruto_pasta)
         ch_aluno = chave(nome_aluno)
         ch_base_sub = chave(_nome_base_agrupamento(bruto_pasta))
         plano_aluno = (
-            mapa_planos.get(ch_aluno)
+            forcado.get("plano")
+            or mapa_planos.get(ch_aluno)
             or mapa_planos.get(ch_base_sub)
             or plano_inferido_pasta
             or plano_padrao
         )
         curso_aluno = (
-            mapa_cursos.get(ch_aluno)
+            forcado.get("curso")
+            or mapa_cursos.get(ch_aluno)
             or mapa_cursos.get(ch_base_sub)
             or cursos_salvos_nome.get(ch_aluno)
             or curso_padrao
@@ -2677,6 +3221,10 @@ def escolher_melhores_fotos_subpastas(
             "cfg_serial": cfg_serial,
             "calib": calib,
             "usar_copia_leve_local": usar_copia_leve,
+            "copiar_opcoes_local": bool(cfg.get("copiar_opcoes_local", True)),
+            "aviso_cb": (
+                (lambda msg, _i=idx_sub: progresso_cb(_i - 1, len(subpastas), msg)) if progresso_cb else None
+            ),
         })
 
     resultados_ordenados = []
@@ -2751,7 +3299,7 @@ def escolher_melhores_fotos_subpastas(
                 except Exception:
                     res = None
                 _integrar_resultado_worker(res, concluidas)
-    else:
+    elif tarefas:
         t_unica = tarefas[0]
         res_unico = _processar_subpasta_worker(t_unica)
         _integrar_resultado_worker(res_unico, 1)
@@ -2787,6 +3335,7 @@ def _ordenar_avaliacoes_candidatas(avaliacoes):
             1 if a.get("valida") else 0,
             -abs(int(a.get("qtd_pessoas") or 99) - 1),
             1 if a.get("orientacao_ideal") else 0,
+            1 if a.get("orientacao_preferida", a.get("orientacao_ideal")) else 0,
             int(a.get("encaixe_pct", 0)),
             int(a.get("densidade_rosto_px", 0)),
             1 if a.get("aprovada_qualidade") else 0,
@@ -2833,12 +3382,16 @@ def obter_opcoes_aluno_inteligente(nome_aluno, tam, cfg, calib=None, arquivo_atu
         if isinstance(dados_op, dict):
             cands_existentes = [
                 c for c in (dados_op.get("candidatas") or [])
-                if isinstance(c, dict) and c.get("caminho") and Path(c["caminho"]).is_file()
+                if isinstance(c, dict) and c.get("caminho") and opcao_existe(c["caminho"])
             ]
             if cands_existentes:
                 dados_ret = dict(dados_op)
                 dados_ret["candidatas"] = cands_existentes[:7]
-                if not dados_ret.get("escolhida") or not Path(str(dados_ret.get("escolhida"))).is_file():
+                dados_ret["ousadas"] = [
+                    c for c in (dados_op.get("ousadas") or [])
+                    if isinstance(c, dict) and c.get("caminho") and opcao_existe(c["caminho"])
+                ][:7]
+                if not dados_ret.get("escolhida") or not opcao_existe(str(dados_ret.get("escolhida"))):
                     dados_ret["escolhida"] = cands_existentes[0]["caminho"]
                 return dados_ret
 
@@ -2996,7 +3549,7 @@ def garantir_opcoes_foto_disponiveis(cfg, calib=None, alunos_atuais=None):
             continue
         cands = [
             c for c in (v.get("candidatas") or [])
-            if isinstance(c, dict) and c.get("caminho") and Path(c["caminho"]).is_file()
+            if isinstance(c, dict) and c.get("caminho") and opcao_existe(c["caminho"])
         ]
         if cands:
             v_copia = dict(v)
@@ -3038,10 +3591,54 @@ def garantir_opcoes_foto_disponiveis(cfg, calib=None, alunos_atuais=None):
     return opcoes_validas
 
 
+def _todas_candidatas_do_registro(registro):
+    """Candidatas gerais + as de cada pasta do formando (sem repetir)."""
+    vistas = set()
+    for c in list(registro.get("candidatas") or []) + list(registro.get("ousadas") or []) + [
+        c for lista in (registro.get("candidatas_por_pasta") or {}).values() for c in (lista or [])
+    ]:
+        if isinstance(c, dict) and c.get("caminho") and str(c["caminho"]) not in vistas:
+            vistas.add(str(c["caminho"]))
+            yield c
+
+
+def _vetor_da_candidata(cand):
+    """Impressão de 'jeito de capa' de uma candidata (do cache; senão calcula pela foto local)."""
+    if perfil_capas is None or not cand or not cand.get("caminho") or not cand.get("caixa"):
+        return None
+    if cand.get("cena"):
+        v = perfil_capas.impressao_cacheada(cand["cena"])
+        if v is not None:
+            return v
+    fonte = caminho_para_ler(cand["caminho"])
+    W, H = tamanho_rapido(fonte)
+    v, _ = perfil_capas.impressao_candidata(cand["caminho"], cand["caixa"], W, H, ler_original=caminho_para_ler)
+    perfil_capas.salvar_cache()
+    return v
+
+
+def _aprender_escolha(nome_aluno, tam, origem, registro):
+    """Ela trocou a foto que o CAPAZ escolheu: guarda (só números) a escolhida e a que foi recusada."""
+    if perfil_capas is None or not perfil_capas.disponivel() or not isinstance(registro, dict):
+        return
+    try:
+        cands = list(_todas_candidatas_do_registro(registro))
+        automatica = str(registro.get("automatica") or (registro.get("candidatas") or [{}])[0].get("caminho") or "")
+        if not automatica or _norm_caminho_rapido(automatica) == _norm_caminho_rapido(origem):
+            return
+        escolhida = next((c for c in cands if str(c.get("caminho")) == str(origem)), None)
+        recusada = next((c for c in cands if str(c.get("caminho")) == automatica), None)
+        v_esc = _vetor_da_candidata(escolhida)
+        if v_esc is not None:
+            perfil_capas.guardar_escolha(chave(nome_aluno), tam, v_esc, _vetor_da_candidata(recusada))
+    except Exception:
+        pass
+
+
 def trocar_foto_por_opcao(nome_aluno, tam, caminho_origem, cfg):
     """Substitui na pasta FOTO a foto do aluno pela candidata escolhida na tela das 7 melhores ou na Revisão."""
     origem = Path(caminho_origem)
-    if not origem.is_file():
+    if not opcao_existe(origem):
         raise FileNotFoundError("Foto candidata não encontrada: " + str(origem))
     tam_real = "30X20" if str(tam).upper() == "30X22" else str(tam).upper()
     nome_dest = nome_arquivo_destino_foto(nome_aluno, tam_real)
@@ -3063,7 +3660,7 @@ def trocar_foto_por_opcao(nome_aluno, tam, caminho_origem, cfg):
         if chave_op in opcoes:
             opcoes[chave_op]["escolhida"] = str(origem)
             cand_match = next(
-                (c for c in (opcoes[chave_op].get("candidatas") or []) if str(c.get("caminho")) == str(origem)),
+                (c for c in _todas_candidatas_do_registro(opcoes[chave_op]) if str(c.get("caminho")) == str(origem)),
                 None,
             )
             opcoes[chave_op]["aviso_revisao"] = (
@@ -3072,19 +3669,29 @@ def trocar_foto_por_opcao(nome_aluno, tam, caminho_origem, cfg):
                 else ""
             )
     gravar_opcoes_foto(opcoes)
+    _aprender_escolha(nome_aluno, tam_real, origem, opcoes.get(f"{chave(nome_aluno)}|{tam_real}"))
 
     # Atualiza também o cache_analise_subpastas.json para lembrar a escolhida entre as 7 melhores
     try:
         cache_an = _carregar_cache_analise_subpastas()
         subpastas_map = cache_an.get("_subpastas") or {}
-        norm_sub = _norm_caminho_rapido(origem.parent)
+        # A pasta do FORMANDO (gravada nas opções), não a pasta da foto: com COLAÇÃO/ENSAIO dentro,
+        # origem.parent era a subpasta e a escolha se perdia — na próxima análise voltava a foto antiga.
+        subpasta_aluno = next(
+            (
+                v.get("subpasta") for k, v in opcoes.items()
+                if isinstance(v, dict) and k.startswith(chave(nome_aluno) + "|") and v.get("subpasta")
+            ),
+            None,
+        )
+        norm_sub = _norm_caminho_rapido(subpasta_aluno or origem.parent)
         reg_sub = subpastas_map.get(norm_sub)
         if isinstance(reg_sub, dict) and isinstance(reg_sub.get("escolhidas"), dict):
             cand_m = next(
                 (
                     c for k_op, v_op in opcoes.items()
                     if isinstance(v_op, dict)
-                    for c in (v_op.get("candidatas") or [])
+                    for c in _todas_candidatas_do_registro(v_op)
                     if str(c.get("caminho")) == str(origem)
                 ),
                 None,
@@ -3121,9 +3728,10 @@ def obter_miniatura_candidata_rapida(
 
     img_red = None
     tam_orig = None
+    leitura_p = caminho_para_ler(caminho_p)  # cópia temporária no PC quando existe (sem esperar a rede)
     try:
-        st = caminho_p.stat()
-        bgr_p, tam_orig, _, _ = _garantir_copia_leve_local(caminho_p, mtime_ns=st.st_mtime_ns, fsize=st.st_size)
+        st = leitura_p.stat()
+        bgr_p, tam_orig, _, _ = _garantir_copia_leve_local(leitura_p, mtime_ns=st.st_mtime_ns, fsize=st.st_size)
         if bgr_p is not None and bgr_p.size > 0:
             rgb_p = cv2.cvtColor(bgr_p, cv2.COLOR_BGR2RGB)
             img_red = Image.fromarray(rgb_p)
@@ -3131,7 +3739,7 @@ def obter_miniatura_candidata_rapida(
         img_red = None
 
     if img_red is None:
-        img_red, tam_orig, _ = abrir_foto_previa_rapida(caminho_p, max(512, lado_max * 2))
+        img_red, tam_orig, _ = abrir_foto_previa_rapida(leitura_p, max(512, lado_max * 2))
 
     W_orig, H_orig = tam_orig if tam_orig else img_red.size
     if caixa_sugerida and len(caixa_sugerida) == 4:
@@ -3273,6 +3881,9 @@ EDICAO_REALISMO_PADRAO = {
     "grao_filme": 0,
     "preset_id": "original",
     "tracos_pincel": [],
+    "ia_edicao": None,
+    "ia_cena": "",
+    "ia_nivel": "",
 }
 
 PRESETS_REALISMO_IA = {
@@ -3342,6 +3953,8 @@ PRESETS_REALISMO_IA = {
 def tem_edicao_realismo_ativa(edicao):
     if not isinstance(edicao, dict):
         return False
+    if edicao_ia is not None and edicao_ia.tem_edicao_ia_ativa(edicao.get("ia_edicao")):
+        return True
     for ch in (
         "textura_poros", "desplastificar_pele", "suavizar_halos", "nitidez_optica",
         "exposicao", "contraste", "sombras_realces", "temperatura_cor", "saturacao", "grao_filme",
@@ -3379,6 +3992,52 @@ def gravar_edicao_realismo(caminho, edicao_realismo):
     _gravar_manual(dados)
 
 
+def calcular_e_gravar_auto_ia(caminho, nivel="medio", preservar_sliders_realismo=False):
+    """Calcula a edição automática por IA (3D LUT + cena + rosto) e grava em recorte_manual.json."""
+    if edicao_ia is None or not edicao_ia.disponivel():
+        raise RuntimeError("Motor de edição por IA do smart_album não disponível.")
+    caminho_p = Path(caminho)
+    img, _ = abrir_foto_para_analise(caminho_p, lado_max=480)
+    rosto = detectar_rosto_cache(caminho_p, img)
+    res = edicao_ia.calcular_auto_ia(img, nivel=nivel, rosto_capaz=rosto)
+    ed = ler_edicao_realismo(caminho_p) if preservar_sliders_realismo else dict(EDICAO_REALISMO_PADRAO)
+    ed["ia_edicao"] = res["edicao"]
+    ed["ia_cena"] = res["cena_texto"]
+    ed["ia_nivel"] = res["nivel"]
+    ed["preset_id"] = f"auto_ia_{nivel}"
+    gravar_edicao_realismo(caminho_p, ed)
+    return res
+
+
+def aplicar_auto_ia_lote(caminhos, nivel="medio", progresso_cb=None):
+    """Aplica Auto IA em lote para uma lista de fotos, chamando progresso_cb(i, total, nome, resumo)."""
+    lista = [Path(c) for c in (caminhos or []) if c]
+    total = len(lista)
+    ok = 0
+    for idx, arq in enumerate(lista, 1):
+        try:
+            res = calcular_e_gravar_auto_ia(arq, nivel=nivel, preservar_sliders_realismo=False)
+            ok += 1
+            if progresso_cb:
+                progresso_cb(idx, total, arq.name, res.get("resumo", "OK"))
+        except Exception as e:
+            if progresso_cb:
+                progresso_cb(idx, total, arq.name, f"ERRO: {e}")
+    return ok, total
+
+
+def remover_auto_ia(caminho):
+    """Remove apenas a edição por IA da foto em recorte_manual.json, preservando o recorte manual."""
+    caminho_p = Path(caminho)
+    ed = ler_edicao_realismo(caminho_p)
+    ed["ia_edicao"] = None
+    ed["ia_cena"] = ""
+    ed["ia_nivel"] = ""
+    if str(ed.get("preset_id") or "").startswith("auto_ia_"):
+        ed["preset_id"] = "original"
+    gravar_edicao_realismo(caminho_p, ed)
+
+
 def aplicar_realismo_ia_e_ajustes(img_pil, edicao):
     """
     Motor de Realismo IA & Camera Raw (OpenCV + NumPy) para corrigir fotos melhoradas por IA:
@@ -3390,6 +4049,19 @@ def aplicar_realismo_ia_e_ajustes(img_pil, edicao):
     6. Camera Raw: Exposição, Contraste, Sombras/Realces, Temperatura, Saturação e Grão de Filme.
     """
     if not tem_edicao_realismo_ativa(edicao):
+        return img_pil
+
+    if edicao_ia is not None and edicao_ia.tem_edicao_ia_ativa(edicao.get("ia_edicao")):
+        img_pil = edicao_ia.aplicar_edicao_ia(img_pil, edicao["ia_edicao"])
+
+    tem_sliders_ou_pincel = any(
+        float(edicao.get(ch, 0) or 0) != 0
+        for ch in (
+            "textura_poros", "desplastificar_pele", "suavizar_halos", "nitidez_optica",
+            "exposicao", "contraste", "sombras_realces", "temperatura_cor", "saturacao", "grao_filme",
+        )
+    ) or bool(edicao.get("tracos_pincel"))
+    if not tem_sliders_ou_pincel:
         return img_pil
 
     rgb = np.asarray(img_pil.convert("RGB"), dtype=np.float32)
@@ -3989,6 +4661,7 @@ def gerar_previa_capa(cfg, tamanhos=None):
 
         info = {
             "psd": arquivo,
+            "psd_mtime_ns": psd_path.stat().st_mtime_ns,
             "capa": [largura, altura],
             "escala": escala,
             "foto": reduzir((l, t, r, b)),
@@ -4015,6 +4688,14 @@ def ler_previa_capa(tam):
     info = json.loads(j.read_text(encoding="utf-8"))
     if not info.get("sem_nome"):
         return None
+    if tam in PSD_POR_TAMANHO:
+        try:
+            config = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            caminho_psd = Path(config["psd_dir"]) / PSD_POR_TAMANHO[tam][0]
+            if caminho_psd.is_file() and info.get("psd_mtime_ns") != caminho_psd.stat().st_mtime_ns:
+                return None
+        except (OSError, KeyError, json.JSONDecodeError):
+            pass
     return info, Image.open(b).convert("RGB"), Image.open(c).convert("RGBA")
 
 
@@ -4360,6 +5041,9 @@ def gerar_preset_curso(tamanho, simbolo, rgb=None, _psd=None):
         cima = Image.open(arquivos_base["cima"]).convert("RGBA")
     else:
         previa_demo = ler_previa_capa(tamanho)
+        if not previa_demo and caminho_psd is not None and caminho_psd.is_file():
+            gerar_previa_capa(carregar_config(), [tamanho])
+            previa_demo = ler_previa_capa(tamanho)
         if not previa_demo:
             raise FileNotFoundError("Gere primeiro a prévia-demo de " + tamanho + ".")
         info_demo, baixo, cima = previa_demo
@@ -4876,13 +5560,21 @@ def _eh_preposicao(palavra):
     return palavra.upper() in PREPOSICOES_NOME
 
 
+# Nome muito curto (2 palavras, ex.: "Luan Santana") fica inteiro no 1º texto da capa (pedido de 18/11/2026).
+NOME_CURTO_MAX_LETRAS = 13
+
+
+def nome_curto_numa_linha(palavras):
+    return len(palavras) == 2 and len(" ".join(palavras)) <= NOME_CURTO_MAX_LETRAS
+
+
 def corte_automatico_nome(palavras):
     """Quantas palavras vão na 1ª linha: mesma regra de dividirNomeDuasLinhas no JSX."""
     n = len(palavras)
     if n <= 1:
         return n
     if n == 2:
-        return 1
+        return 2 if nome_curto_numa_linha(palavras) else 1
 
     melhor_corte, melhor_score = -1, None
     for passada in (0, 1):
@@ -4967,7 +5659,7 @@ def calcular_layout_nome(tamanho, nome, ajuste=None, modelo=None):
     n = len(palavras)
     ajuste = ajuste or {}
     corte = ajuste.get("corte")
-    if not isinstance(corte, int) or not (1 <= corte < n):
+    if not isinstance(corte, int) or not (1 <= corte <= n):  # corte == n: tudo no 1º texto
         corte = corte_automatico_nome(palavras)
     linha1 = " ".join(palavras[:corte])
     linha2 = " ".join(palavras[corte:])

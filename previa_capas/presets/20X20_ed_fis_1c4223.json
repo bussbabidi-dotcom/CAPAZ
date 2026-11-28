@@ -1,0 +1,25 @@
+{
+  "tamanho": "20X20",
+  "simbolo": "ED FIS",
+  "rgb": [
+    28,
+    66,
+    35
+  ],
+  "foto": [
+    1023.57,
+    -0.36,
+    2000.0,
+    1091.37
+  ],
+  "foto_visivel": [
+    1023.57,
+    0.0,
+    2000.0,
+    1091.37
+  ],
+  "frente_depois_foto": true,
+  "psd_mtime_ns": 1795466700402498900,
+  "versao": 5,
+  "preset_png": "C:\\Users\\REIS\\Documents\\PAPA 2\\vazio\\CAPAZ\\previa_capas\\presets\\20X20_ed_fis_1c4223.png"
+}

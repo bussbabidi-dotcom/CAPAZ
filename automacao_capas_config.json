@@ -1,12 +1,12 @@
 {
-  "photos_dir": "C:\\Users\\REIS\\Documents\\PAPA 2\\capas\\cap",
+  "photos_dir": "C:\\Users\\REIS\\Documents\\PAPA 2\\capas\\cap 2",
   "planilha_dir": "",
   "psd_dir": "C:\\Users\\REIS\\Documents\\PAPA 2\\capas\\CAPA",
   "output_dirs": {
     "20X20": "D:\\ÁLBUNS COLAÇÃO 2025.2\\CAPAS\\CAPAS 20X20",
     "30X20": "D:\\ÁLBUNS COLAÇÃO 2025.2\\CAPAS\\CAPS 30X20",
     "24X34": "D:\\ÁLBUNS COLAÇÃO 2025.2\\CAPAS\\CAPS 24X34",
-    "30X22": "D:\\ÁLBUNS COLAÇÃO PÓS-VENDA 2026.1\\1232 - ESMAC\\30x22\\CAPAS"
+    "30X22": "D:\\ÁLBUNS COLAÇÃO PÓS-VENDA 2026.1\\1105 - CASTANHAL\\PÓS-VENDA\\30X22\\CAPAS"
   },
   "estojo_dir": "D:\\ÁLBUNS COLAÇÃO 2025.2\\#TEMPLATES\\LAYOUT ZANGRAF\\moldes\\ESTOJOS",
   "output_dirs_estojo": {
@@ -39,12 +39,16 @@
   "recorte_backup_dir": "C:\\Users\\REIS\\Documents\\PAPA 2\\capas\\originais",
   "recorte_ampliacao_maxima": 1.2,
   "fotos_origem": "pasta",
-  "photos_local_dir": "C:\\Users\\REIS\\Documents\\PAPA 2\\capas\\cap",
+  "photos_local_dir": "C:\\Users\\REIS\\Documents\\PAPA 2\\capas\\cap 2",
   "photos_link": "https://drive.google.com/drive/folders/1S6Uu9M7jFz4yw7MKa_hRsFmgWvPBDQuj?usp=drive_link",
   "photos_drive_dir": "C:\\Users\\REIS\\Documents\\PAPA 2\\capas\\f",
   "drive_sincronizar_antes": false,
   "cores_cursos": {
     "FARM": "#CCC100",
     "RADIO": "#FFFF00"
-  }
+  },
+  "subpastas_fotos_dir": "\\\\192.168.0.29\\hd-61\\2026.1\\962 - UNIP PARAGOMINAS\\962 - COLAÇÃO - 24.09.26\\SEPARAÇÃO\\# PÓS VENDA",
+  "hardware_limite_cpu_pct": 75,
+  "hardware_usar_gpu_opencl": true,
+  "usar_copia_leve_local": true
 }

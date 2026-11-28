@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 
 import argparse
+import atexit
 import csv
 import difflib
 import os
@@ -17,7 +18,6 @@ import uuid
 from pathlib import Path
 
 import openpyxl
-import win32com.client
 
 
 # ============================================================
@@ -114,6 +114,12 @@ BERLIM_GERAR_24 = True
 
 BERLIM_GERAR_20 = True
 
+# Motor das capas: "auto" = PhotoCraft e, se ele não conseguir, Photoshop; "photocraft" ou "photoshop" = só um deles.
+MOTOR_CAPAS = "auto"
+MOTORES_CAPAS = ("auto", "photocraft", "photoshop")
+
+LAYOUT_30X22 = "auto"  # "auto" | "variante" | "normal" (nunca mistura num lote)
+
 PLANILHA_ESCOLHIDA = None
 
 RELATORIO_CSV = Path(__file__).parent / "resultado_capas.csv"
@@ -126,8 +132,9 @@ def carregar_config(caminho=None):
     global DRY_RUN, EXPORT_JPG, EXPORT_PSD
     global SKIP_EXISTING, FOTO_MATCH_FLEXIVEL
     global BERLIM_GERAR_24, BERLIM_GERAR_20, PLANILHA_ESCOLHIDA
+    global LAYOUT_30X22
     global CURSOS_POR_FOTO
-    global ESTOJO_DIR, GERAR_ESTOJO
+    global ESTOJO_DIR, GERAR_ESTOJO, MOTOR_CAPAS
 
     arquivo = Path(caminho) if caminho else CONFIG_FILE
 
@@ -175,6 +182,11 @@ def carregar_config(caminho=None):
     if "berlim_gerar_20" in dados:
         BERLIM_GERAR_20 = bool(dados["berlim_gerar_20"])
 
+    if dados.get("layout_30x22"):
+        val_l = str(dados["layout_30x22"]).strip().lower()
+        if val_l in ("auto", "variante", "normal"):
+            LAYOUT_30X22 = val_l
+
     if dados.get("planilha"):
         PLANILHA_ESCOLHIDA = Path(dados["planilha"])
 
@@ -187,6 +199,9 @@ def carregar_config(caminho=None):
 
     if "gerar_estojo" in dados:
         GERAR_ESTOJO = bool(dados["gerar_estojo"])
+
+    if str(dados.get("motor_capas") or "").strip().lower() in MOTORES_CAPAS:
+        MOTOR_CAPAS = str(dados["motor_capas"]).strip().lower()
 
     CORES_PERSONALIZADAS.clear()
     for simbolo, valor in (dados.get("cores_cursos") or {}).items():
@@ -2148,362 +2163,131 @@ def encontrar_foto(
     )
 
 
+RE_TAMANHO_NO_NOME = re.compile(r"(?i)(?<!\d)(\d{2})\s*[X×*]\s*(\d{2})(?!\d)(?:\s*CM)?")
+RE_COPIA_NO_NOME = re.compile(r"\s*\(\d+\)\s*$")
+
+
+def chave_nome_pessoa(texto):
+    """
+    Nome COMPLETO comparável: sem acento, maiúscula, tamanho, "(1)", "_" e de/da/dos.
+    "Maria da Silva 20X20 (1)" e "MARIA SILVA" -> "MARIA SILVA".
+    """
+    bruto = RE_COPIA_NO_NOME.sub("", str(texto or ""))
+    bruto = RE_TAMANHO_NO_NOME.sub(" ", bruto)
+    bruto = RE_COPIA_NO_NOME.sub("", bruto)
+    bruto = re.sub(r"[_\-.]+", " ", bruto)
+    palavras = [w for w in chave(bruto).split() if w not in PARTICULAS_NOME]
+    return " ".join(palavras)
+
+
+# Quem não tem foto ganha a IMAGEM PADRÃO no lugar da foto (pedido de 18/11/2026), em vez de ficar sem capa.
+# Para usar uma imagem sua: "foto_padrao": "C:\caminho\imagem.jpg" em automacao_capas_config.json.
+PASTA_FOTO_PADRAO = Path(__file__).parent / "foto_padrao"
+SEM_FOTO_USOU_PADRAO = []
+
+
+def _imagem_padrao_configurada():
+    try:
+        dados = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        cam = Path(str(dados.get("foto_padrao") or "").strip())
+        return cam if str(cam) not in ("", ".") and cam.is_file() else None
+    except Exception:
+        return None
+
+
+def foto_padrao(tamanho):
+    """JPG da imagem padrão já no tamanho exato do molde (não passa por recorte de rosto)."""
+    from PIL import Image, ImageDraw, ImageFilter, ImageOps
+    import recortar_fotos as rf
+
+    tam = _chave_compacta(tamanho) or "30X20"
+    molde = rf.carregar_config()["moldes"].get(tam) or (3874, 3012)
+    origem = _imagem_padrao_configurada()
+    marca = (str(origem), origem.stat().st_mtime_ns) if origem else ("gerada", 1)
+    PASTA_FOTO_PADRAO.mkdir(parents=True, exist_ok=True)
+    destino = PASTA_FOTO_PADRAO / ("FOTO PADRAO " + tam + ".jpg")
+    marca_arq = destino.with_suffix(".txt")
+    try:
+        if destino.is_file() and marca_arq.read_text(encoding="utf-8") == repr((marca, tuple(molde))):
+            return destino
+    except OSError:
+        pass
+    if origem:
+        with Image.open(origem) as im:
+            img = ImageOps.fit(ImageOps.exif_transpose(im).convert("RGB"), tuple(molde), Image.LANCZOS)
+    else:
+        # neutra: cinza com luz suave no centro (não parece foto de ninguém)
+        pequeno = Image.new("L", (64, 64), 0)
+        ImageDraw.Draw(pequeno).ellipse((8, 4, 56, 60), fill=255)
+        luz = pequeno.filter(ImageFilter.GaussianBlur(14)).resize(tuple(molde), Image.BICUBIC)
+        img = Image.composite(Image.new("RGB", tuple(molde), (150, 150, 152)), Image.new("RGB", tuple(molde), (88, 88, 92)), luz)
+    temp = destino.with_name(destino.name + ".parcial")
+    img.save(temp, "JPEG", quality=92, dpi=(300, 300))
+    os.replace(temp, destino)
+    marca_arq.write_text(repr((marca, tuple(molde))), encoding="utf-8")
+    return destino
+
+
+def encontrar_foto_ou_padrao(nome, sufixo=""):
+    """A foto da pessoa (só pelo nome completo) ou, se não houver, a imagem padrão — com aviso."""
+    try:
+        return encontrar_foto(nome, sufixo)
+    except FotoNaoEncontrada:
+        padrao = foto_padrao(sufixo or "30X20")
+        SEM_FOTO_USOU_PADRAO.append(nome + (" " + sufixo if sufixo else ""))
+        print("  ⚠ SEM FOTO: " + nome + " " + (sufixo or "") + " — está com a IMAGEM PADRÃO: esta capa será ignorada")
+        return padrao
+
+
 def _buscar_foto_em(
     nome,
     sufixo,
     flexivel,
     fotos
 ):
+    """
+    Só aceita a foto cujo nome de arquivo é o NOME COMPLETO da pessoa (tamanho, acentos, maiúsculas,
+    "(1)" e de/da/dos não contam). Antes aceitava primeiro+último nome, nome contido em outro e nomes
+    parecidos: com fotos antigas na pasta, uma pessoa pegava a foto de OUTRA (18/11/2026). Por isso
+    `flexivel` não é mais usado.
+    """
 
-    variantes = _variantes_busca_foto(nome, sufixo)
+    alvo = chave_nome_pessoa(nome)
+    if not alvo:
+        raise FotoNaoEncontrada("FOTO NÃO ENCONTRADA:\n\n(nome vazio)")
 
-    # ----------------------------------------------------------
-    # 1) Match exato / compacto (Nome24X34 == Nome 24X34)
-    # ----------------------------------------------------------
+    encontrados = [a for a in fotos if chave_nome_pessoa(a.stem) == alvo]
 
-    encontrados = []
+    if len(encontrados) > 1:
+        # "Nome 20X20.jpg" e "Nome 20X20 (1).jpg" são da mesma pessoa: fica a sem "(1)"
+        sem_copia = [a for a in encontrados if not RE_COPIA_NO_NOME.search(a.stem)]
+        if len(sem_copia) == 1:
+            encontrados = sem_copia
+        elif sufixo:
+            com_tam = [a for a in (sem_copia or encontrados) if _chave_compacta(sufixo) in _tamanhos_no_nome(a.stem)]
+            if len(com_tam) == 1:
+                encontrados = com_tam
 
-    for arquivo in fotos:
-        stems = _stem_chaves_foto(arquivo.stem)
-        if stems & set(variantes):
-            encontrados.append(arquivo)
-
-    # remove duplicatas preservando ordem
-    vistos = set()
-    unicos = []
-    for a in encontrados:
-        if a not in vistos:
-            vistos.add(a)
-            unicos.append(a)
-    encontrados = unicos
-
-    escolhido = _escolher_unica(
-        encontrados,
-        nome + (sufixo or "")
-    )
-
-    if escolhido is not None:
-        if _chave_compacta(escolhido.stem) != _chave_compacta(
-            nome + (sufixo or "")
-        ) and chave(escolhido.stem) != chave(nome + (sufixo or "")):
-            print(
-                "  FOTO ENCONTRADA:",
-                escolhido.name
-            )
-        return escolhido
-
-    # ----------------------------------------------------------
-    # 2) Com sufixo: tenta variações do nome (+ tamanho)
-    # ----------------------------------------------------------
-
-    nomes_var = variantes_nome_pessoa(nome)
-    nome_chaves = set()
-    for n in [nome] + nomes_var:
-        nome_chaves.add(chave(n))
-        nome_chaves.add(_chave_compacta(n))
-
-    # remove chaves muito curtas (ex.: só "ANA") para não ambíguar
-    nome_chaves = {
-        k for k in nome_chaves
-        if k and (len(k) >= 6 or " " in chave(k))
-    } | {
-        chave(nome),
-        _chave_compacta(nome),
-    }
-
-    tamanhos_conhecidos = (
-        "20X20", "24X34", "30X20", "34X24", "20X30"
-    )
-
-    def _stem_sem_tamanho(stem):
-        c = _chave_compacta(stem)
-        for t in tamanhos_conhecidos:
-            if c.endswith(t):
-                return c[:-len(t)]
-        return c
-
-    so_nome = []
-
-    for arquivo in fotos:
-        stems = _stem_chaves_foto(arquivo.stem)
-        compact = _chave_compacta(arquivo.stem)
-        base_stem = _stem_sem_tamanho(arquivo.stem)
-
-        if stems & nome_chaves or base_stem in nome_chaves:
-            so_nome.append(arquivo)
-            continue
-
-        for base in nome_chaves:
-            if not base or len(base) < 4:
-                continue
-            if compact.startswith(base):
-                resto = compact[len(base):]
-                if (
-                    not resto
-                    or resto in tamanhos_conhecidos
-                    or any(resto.startswith(t) for t in tamanhos_conhecidos)
-                ):
-                    so_nome.append(arquivo)
-                    break
-            # base (primeiro+ultimo) contido no stem
-            if len(base) >= 8 and base in compact:
-                so_nome.append(arquivo)
-                break
-
-    # remove duplicatas
-    vistos = set()
-    unicos = []
-    for a in so_nome:
-        if a not in vistos:
-            vistos.add(a)
-            unicos.append(a)
-    so_nome = unicos
-
-    if sufixo and so_nome:
-        preferidos = [
-            a for a in so_nome
-            if _chave_compacta(sufixo) in _chave_compacta(a.stem)
-            or (
-                _chave_compacta(sufixo) == "24X34"
-                and "34X24" in _chave_compacta(a.stem)
-            )
-        ]
-        if len(preferidos) == 1:
-            print(
-                "  FOTO POR TAMANHO/VARIACAO:",
-                preferidos[0].name
-            )
-            return preferidos[0]
-        if len(preferidos) > 1:
-            return _escolher_unica(
-                preferidos,
-                nome + sufixo
-            )
-
-    # Fallback: foto só com variação do nome (sem tamanho no arquivo)
-    so_exato = [
-        a for a in so_nome
-        if _stem_sem_tamanho(a.stem) in nome_chaves
-        or chave(a.stem) in nome_chaves
-        or _chave_compacta(a.stem) in nome_chaves
-    ]
-    if len(so_exato) == 1:
-        print(
-            "  FOTO POR VARIACAO DO NOME:",
-            so_exato[0].name
-        )
-        return so_exato[0]
-
-    if not flexivel:
-
+    escolhido = _escolher_unica(encontrados, nome + (" " + sufixo if sufixo else ""))
+    if escolhido is None:
         raise FotoNaoEncontrada(
             "FOTO NÃO ENCONTRADA:\n\n"
             + nome
-            + (sufixo or "")
+            + (" " + sufixo if sufixo else "")
+            + "\n\n(só vale arquivo com o nome completo da pessoa)"
         )
-
-    # ----------------------------------------------------------
-    # 3) Match flexivel: contem / similaridade / abreviações
-    # ----------------------------------------------------------
-
-    suf_c = _chave_compacta(sufixo) if sufixo else ""
-    aproximados = []
-
-    for arquivo in fotos:
-        stem_c = _chave_compacta(arquivo.stem)
-        stem_k = chave(arquivo.stem)
-        base_stem = _stem_sem_tamanho(arquivo.stem)
-
-        hit = False
-
-        for base in nome_chaves:
-            if not base or len(base) < 5:
-                continue
-            if (
-                base == base_stem
-                or base in stem_c
-                or base_stem in base
-                or stem_c.startswith(base)
-            ):
-                hit = True
-                break
-
-        if not hit:
-            palavras_stem = " " + stem_k + " "
-            palavras_nome = set(chave(nome).split())
-            for var in variantes:
-                if len(var) < 5:
-                    continue
-                if " " in var:
-                    hit = (" " + var + " ") in palavras_stem or stem_c == _chave_compacta(var)
-                elif var in palavras_nome:
-                    # só o primeiro nome: "TIAGO" não pode casar com "SANTIAGO" nem com outro Tiago
-                    hit = stem_c == var
-                else:
-                    hit = len(var) >= 8 and var in stem_c
-                if hit:
-                    break
-
-        if hit:
-            aproximados.append(arquivo)
-
-    vistos = set()
-    unicos = []
-    for a in aproximados:
-        if a not in vistos:
-            vistos.add(a)
-            unicos.append(a)
-    aproximados = unicos
-
-    if sufixo and aproximados:
-        preferidos = [
-            a for a in aproximados
-            if suf_c in _chave_compacta(a.stem)
-            or (
-                suf_c == "24X34"
-                and "34X24" in _chave_compacta(a.stem)
-            )
-        ]
-        if len(preferidos) == 1:
-            print(
-                "  FOTO POR MATCH FLEXÍVEL:",
-                preferidos[0].name
-            )
-            return preferidos[0]
-        if preferidos:
-            aproximados = preferidos
-
-    if len(aproximados) == 1:
-        print(
-            "  FOTO POR MATCH FLEXÍVEL:",
-            aproximados[0].name
-        )
-        return aproximados[0]
-
-    if len(aproximados) > 1:
-
-        raise Exception(
-            "FOTO AMBÍGUA (match flexível):\n\n"
-            + nome
-            + (sufixo or "")
-            + "\n\nCandidatos:\n"
-            + "\n".join(str(x) for x in aproximados)
-        )
-
-    stems = {}
-    for a in fotos:
-        stems[chave(a.stem)] = a
-        stems[_chave_compacta(a.stem)] = a
-        stems[_stem_sem_tamanho(a.stem)] = a
-
-    alvos = [
-        _chave_compacta(nome + (sufixo or "")),
-        _chave_compacta(nome),
-    ] + [_chave_compacta(n) for n in nomes_var[:8]]
-
-    proximos = []
-    for alvo in alvos:
-        if not alvo:
-            continue
-        proximos.extend(
-            difflib.get_close_matches(
-                alvo,
-                list(stems.keys()),
-                n=3,
-                cutoff=0.72
-            )
-        )
-
-    proximos = list(dict.fromkeys(proximos))
-
-    if len(proximos) == 1:
-        escolhido = stems[proximos[0]]
-        print(
-            "  FOTO POR SIMILARIDADE:",
-            escolhido.name
-        )
-        return escolhido
-
-    # se vários próximos apontam para o mesmo arquivo
-    arquivos_prox = list(dict.fromkeys(
-        stems[p] for p in proximos if p in stems
-    ))
-    if len(arquivos_prox) == 1:
-        print(
-            "  FOTO POR SIMILARIDADE:",
-            arquivos_prox[0].name
-        )
-        return arquivos_prox[0]
-
-    sugestao = ""
-
-    if proximos:
-        sugestao = (
-            "\n\nSugestões:\n"
-            + "\n".join(
-                stems[p].name for p in proximos if p in stems
-            )
-        )
-
-    raise FotoNaoEncontrada(
-        "FOTO NÃO ENCONTRADA:\n\n"
-        + nome
-        + (sufixo or "")
-        + sugestao
-    )
+    return escolhido
 
 
 def listar_fotos_orfas(registros):
-    """Fotos na pasta que não casam com nenhum aluno+sufixo esperado."""
+    """Fotos na pasta cujo nome completo não é de nenhum aluno da lista (mesma regra de encontrar_foto)."""
 
     try:
         fotos = _listar_fotos()
     except Exception:
         return []
-
-    usados = set()
-
-    for registro in registros:
-
-        nome = registro["nome"]
-
-        for n in [nome] + variantes_nome_pessoa(nome):
-            for bruto in (
-                n,
-                n + "20X20",
-                n + " 20X20",
-                n + "_20X20",
-                n + "24X34",
-                n + " 24X34",
-                n + "_24X34",
-                n + "30X20",
-                n + " 30X20",
-                n + "34X24",
-            ):
-                usados.add(chave(bruto))
-                usados.add(_chave_compacta(bruto))
-
-    orfas = []
-
-    for foto in fotos:
-        stem_k = chave(foto.stem)
-        stem_c = _chave_compacta(foto.stem)
-
-        if stem_k in usados or stem_c in usados:
-            continue
-
-        ligado = False
-        for u in usados:
-            if not u or len(u) < 6:
-                continue
-            if u in stem_c or stem_c in u or u in stem_k or stem_k in u:
-                ligado = True
-                break
-
-        if not ligado:
-            orfas.append(foto)
-
-    return orfas
+    usados = {chave_nome_pessoa(r["nome"]) for r in registros}
+    return [f for f in fotos if chave_nome_pessoa(f.stem) not in usados]
 
 
 # ============================================================
@@ -2561,7 +2345,7 @@ def criar_job_berlim_24(
             + str(psd)
         )
 
-    foto34 = encontrar_foto(
+    foto34 = encontrar_foto_ou_padrao(
         nome,
         "24X34"
     )
@@ -2673,7 +2457,7 @@ def criar_job_essencial_20(
             + str(psd)
         )
 
-    foto = encontrar_foto(
+    foto = encontrar_foto_ou_padrao(
         nome,
         "20X20"
     )
@@ -2785,7 +2569,7 @@ def criar_job_30(
             + str(psd)
         )
 
-    foto = encontrar_foto(
+    foto = encontrar_foto_ou_padrao(
         nome,
         "30X20"
     )
@@ -2873,6 +2657,76 @@ def criar_job_30(
     }
 
 
+# Capa 30X22 VARIANTE (pedido dela, 25/11/2026): quando a foto da pessoa é VERTICAL (ela escolheu uma vertical
+# ou não havia horizontal boa e o robô pegou uma vertical), frente E verso usam os PSDs "(variante)", cuja FOTO
+# é vertical. Mesmas camadas do 30X22 normal; só muda o tamanho da foto.
+MOLDE_VARIANTE_30X22 = (1763, 2475)
+TAM_FOTO_VARIANTE = "30X22V"
+# meio corpo: rosto = 15% da altura do recorte, olhos a 24% do topo (sobra o capelo em cima, vai até a cintura)
+CALIB_MEIO_CORPO_VARIANTE = {"centro_x": 0.5, "olhos_y": 0.285, "altura_rosto": 0.142}
+
+
+def psd_variante_30x22(lado):
+    """PSD "(variante)" do lado (FRENTE/VERSO) em PSD_DIR, achado pelo nome (tolera o nome do arquivo mudar)."""
+    candidatos = sorted(
+        p for p in PSD_DIR.glob("*.psd")
+        if "VARIANTE" in p.name.upper() and "30X22" in p.name.upper() and lado.upper() in p.name.upper()
+        and not p.name.startswith("._")
+    )
+    if not candidatos:
+        raise Exception("PSD VARIANTE DO 30X22 (" + lado + ") NÃO ENCONTRADO EM:\n\n" + str(PSD_DIR))
+    return candidatos[0]
+
+
+FAIXA_NOME_VARIANTE_PADRAO = (2387, 4288)  # guias verticais do PSD em 25/11/2026
+
+
+def faixa_nome_variante(psd):
+    """
+    (xMin, xMax) em px: as guias verticais do PSD que cercam o grupo NOME (as "linhas" de onde o nome
+    não pode passar). Lê o PSD a cada vez, para seguir as guias se o molde mudar.
+    """
+    try:
+        from psd_tools import PSDImage
+        from psd_tools.constants import Resource
+        doc = PSDImage.open(psd)
+        grupo = next(c for c in doc if c.is_group() and c.name == "NOME")
+        esq, _t, dir_, _b = grupo.bbox
+        info = doc.image_resources.get_data(Resource.GRID_AND_GUIDES_INFO)
+        verticais = sorted(g[0] / 32.0 for g in (getattr(info, "data", None) or []) if g[1] == 0)
+        x_min = max(x for x in verticais if x <= esq + 60)
+        x_max = min(x for x in verticais if x >= dir_ - 60)
+        if x_max - x_min > 300:
+            return (x_min, x_max)
+    except Exception as e:
+        print("  AVISO: não li as guias do PSD variante (" + str(e) + "); usando", FAIXA_NOME_VARIANTE_PADRAO)
+    return FAIXA_NOME_VARIANTE_PADRAO
+
+
+def foto_e_vertical(caminho):
+    """A foto ORIGINAL da pessoa é vertical? (o arquivo da pasta FOTO pode já estar recortado no molde horizontal)"""
+    import recortar_fotos as rf
+    try:
+        cfg = rf.carregar_config()
+        w, h = rf.tamanho_rapido(rf.fonte_original(Path(caminho), cfg))
+    except Exception:
+        return False
+    return h > w * 1.02
+
+
+def capa_30x22_variante(nome):
+    """True quando a capa 30X22 desta pessoa deve sair na versão variante (foto vertical)."""
+    if LAYOUT_30X22 == "variante":
+        return True
+    if LAYOUT_30X22 == "normal":
+        return False
+    try:
+        foto = encontrar_foto(nome, "30X20")
+    except FotoNaoEncontrada:
+        return False
+    return foto_e_vertical(foto)
+
+
 def criar_job_30x22(
     registro,
     lado
@@ -2884,7 +2738,17 @@ def criar_job_30x22(
 
     nome = formatar_nome(registro["nome"])
 
-    psd = PSD_DIR / config["psd"]
+    variante = capa_30x22_variante(nome)
+    psd = psd_variante_30x22(lado) if variante else PSD_DIR / config["psd"]
+    if variante and lado == "FRENTE":
+        # a frente variante tem fundo como o do verso: pinta o grupo BACKGROUND se houver (JSX cai no
+        # "Preenchimento de Cor 1" solto quando não há grupo)
+        config = dict(config, background=["BACKGROUND"])
+        # nome centralizado entre as guias (as linhas), sem passar delas (pedido dela, 25/11/2026)
+        config["faixa_nome"] = list(faixa_nome_variante(psd))
+        print("  NOME CENTRALIZADO ENTRE AS GUIAS x =", config["faixa_nome"])
+    if variante:
+        print("  CAPA 30X22 " + lado + " NA VERSÃO VARIANTE (foto vertical):", psd.name)
 
     if not psd.exists():
         raise Exception(
@@ -2894,7 +2758,7 @@ def criar_job_30x22(
 
     fotos = {}
     if lado == "FRENTE":
-        fotos["foto"] = str(encontrar_foto(nome, "30X20"))
+        fotos["foto"] = str(encontrar_foto_ou_padrao(nome, "30X20"))
 
     simbolo, aviso_curso = resolver_curso(
         registro.get("curso", "")
@@ -2923,6 +2787,8 @@ def criar_job_30x22(
         "config": config,
         "nome_layout": layout_nome(nome, "30X22") if lado == "FRENTE" else None,
         "fotos": fotos,
+        "molde_foto": TAM_FOTO_VARIANTE if variante else None,
+        "variante": variante,
         "saida_jpg": saida_jpg,
         "saida_psd": str(pasta / (nome_saida + sufixo + ".psd")),
         "exportar_psd": EXPORT_PSD
@@ -4791,6 +4657,13 @@ function dividirNomeDuasLinhas(nomeCompleto) {
     }
 
     if (n === 2) {
+        // nome muito curto ("Luan Santana") fica inteiro no 1º texto
+        if ((palavras[0] + " " + palavras[1]).length <= 13) {
+            return {
+                linha1: palavras[0] + " " + palavras[1],
+                linha2: ""
+            };
+        }
         return {
             linha1: palavras[0],
             linha2: palavras[1]
@@ -6354,6 +6227,95 @@ function trocarBrasao(
 }
 
 
+// Frente VARIANTE (25/11/2026): cada linha do nome centralizada entre as guias do PSD
+// (faixa xMin..xMax, à direita da foto); se a linha não couber, diminui até caber.
+function centralizarTextosNaFaixa(
+    container,
+    xMin,
+    xMax
+) {
+
+    var textos =
+        buscarTextos(
+            container,
+            []
+        );
+
+    var largura =
+        xMax - xMin;
+
+    for (
+        var i = 0;
+        i < textos.length;
+        i++
+    ) {
+
+        var camada =
+            textos[i];
+
+        if (
+            !camada.visible
+            || !camada.textItem.contents
+        ) {
+            continue;
+        }
+
+        var w =
+            camada.bounds[2].as("px") - camada.bounds[0].as("px");
+
+        if (
+            w > largura
+        ) {
+            var pct =
+                largura / w * 100;
+
+            camada.resize(
+                pct,
+                pct,
+                AnchorPosition.MIDDLECENTER
+            );
+        }
+
+        var centro =
+            (camada.bounds[0].as("px") + camada.bounds[2].as("px")) / 2;
+
+        camada.translate(
+            (xMin + xMax) / 2 - centro,
+            0
+        );
+    }
+}
+
+
+function igualarEstiloSegundaLinha(
+    container
+) {
+    try {
+        var textos =
+            buscarTextos(
+                container,
+                []
+            );
+        var visiveis = [];
+        for (var i = 0; i < textos.length; i++) {
+            if (textos[i].visible && textos[i].textItem.contents) {
+                visiveis.push(textos[i]);
+            }
+        }
+        if (visiveis.length < 2) {
+            return;
+        }
+        visiveis.sort(function (a, b) {
+            return a.bounds[1].as("px") - b.bounds[1].as("px");
+        });
+        app.activeDocument.activeLayer = visiveis[0];
+        executeAction(charIDToTypeID("CpFX"), undefined, DialogModes.NO);
+        app.activeDocument.activeLayer = visiveis[1];
+        executeAction(charIDToTypeID("PaFX"), undefined, DialogModes.NO);
+    } catch (eFx) {}
+}
+
+
 function processarFrente30x22(
     documento,
     job
@@ -6383,6 +6345,30 @@ function processarFrente30x22(
         job.nome_layout
     );
 
+    if (
+        config.faixa_nome
+    ) {
+        centralizarTextosNaFaixa(
+            encontrarCaminho(
+                documento,
+                config.nome_principal
+            ),
+            config.faixa_nome[0],
+            config.faixa_nome[1]
+        );
+    }
+
+    if (
+        job.variante && job.curso_simbolo === "FARM"
+    ) {
+        igualarEstiloSegundaLinha(
+            encontrarCaminho(
+                documento,
+                config.nome_principal
+            )
+        );
+    }
+
     // NOME DA LOMBADA (texto NOME solto na raiz)
 
     var nomeLombada =
@@ -6404,13 +6390,44 @@ function processarFrente30x22(
         );
     }
 
-    // COR (preenchimento solto na raiz)
+    // COR. Frente VARIANTE (25/11/2026): tem fundo como o do verso; se ele estiver num grupo BACKGROUND,
+    // pinta igual ao verso; senão pinta o preenchimento solto na raiz (como a frente normal)
 
-    pintarFillPorCaminho(
-        documento,
-        config.cor,
-        job
-    );
+    var grupoFundo =
+        null;
+
+    if (
+        config.background
+    ) {
+        try {
+            grupoFundo =
+                encontrarCaminho(
+                    documento,
+                    config.background
+                );
+        } catch (eFundo) {
+            grupoFundo =
+                null;
+        }
+    }
+
+    if (
+        grupoFundo
+        && grupoFundo.typename === "LayerSet"
+    ) {
+        alterarCorBackground(
+            documento,
+            config.background,
+            job.curso_simbolo,
+            job.cor_background
+        );
+    } else {
+        pintarFillPorCaminho(
+            documento,
+            config.cor,
+            job
+        );
+    }
 
     // BRASÃO
 
@@ -7153,6 +7170,7 @@ def obter_photoshop_app():
             return _PHOTOSHOP_APP
         except Exception:
             _PHOTOSHOP_APP = None
+    import win32com.client  # só quando o Photoshop for mesmo usado (reserva do PhotoCraft)
     _PHOTOSHOP_APP = win32com.client.Dispatch("Photoshop.Application")
     _PHOTOSHOP_APP.Visible = True
     return _PHOTOSHOP_APP
@@ -7489,6 +7507,114 @@ def executar_photoshop(job):
         _apagar_pasta_temp(
             pasta_temp
         )
+
+
+# ============================================================
+# MOTOR: PHOTOCRAFT PRINCIPAL, PHOTOSHOP DE RESERVA (RODÍZIO)
+# ============================================================
+
+def _motor_capas():
+    try:
+        import motor_capas
+    except ImportError:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import motor_capas
+    return motor_capas
+
+
+def encerrar_motores():
+    """Fecha o PhotoCraft e apaga o temporário dele (no fim do lote e no atexit)."""
+    try:
+        if "motor_capas" in sys.modules:
+            sys.modules["motor_capas"].encerrar_tudo()
+    except Exception as e:
+        print("  AVISO ao fechar o PhotoCraft:", e)
+
+
+def executar_photocraft(job):
+    """Faz a capa pelo PhotoCraft (fotos e saídas em pasta local, depois copia para o destino)."""
+    motor = _motor_capas()
+    template_original = Path(job["template"])
+    if not template_original.exists():
+        raise MotorIndisponivel("PSD NÃO ENCONTRADO:\n\n" + str(template_original))
+
+    saidas_finais = []
+    if job.get("saida_jpg"):
+        saidas_finais.append(("saida_jpg", Path(job["saida_jpg"])))
+    if job.get("exportar_psd") and job.get("saida_psd"):
+        saidas_finais.append(("saida_psd", Path(job["saida_psd"])))
+    if not saidas_finais:
+        raise MotorIndisponivel("NENHUMA SAÍDA CONFIGURADA (export_jpg e export_psd desligados).")
+    for pasta_destino in {destino.parent for _, destino in saidas_finais}:
+        testar_escrita_pasta(pasta_destino)
+
+    print()
+    print("PHOTOCRAFT:", job["modelo"], "| ALUNO:", job["nome"])
+    gerenciador = motor.GERENCIADOR
+    pasta = gerenciador.nova_subpasta()
+    try:
+        job_exec = dict(job)
+        job_exec["template"] = str(obter_template_psd_cache(template_original))
+        fotos_locais = {}
+        (pasta / "fotos").mkdir()
+        for chave_foto, caminho_foto in (job.get("fotos") or {}).items():
+            origem = Path(caminho_foto)
+            if not origem.is_file():
+                raise MotorIndisponivel("FOTO NÃO ENCONTRADA OU SEM ACESSO DE LEITURA:\n\n" + str(origem))
+            local = pasta / "fotos" / (chave_foto + origem.suffix.lower())
+            copiar_com_retry(origem, local, "FOTO (cópia para temporário local)")
+            fotos_locais[chave_foto] = str(local)
+        job_exec["fotos"] = fotos_locais
+        (pasta / "saida").mkdir()
+        locais = []
+        for chave_saida, destino in saidas_finais:
+            local = pasta / "saida" / ("saida" + destino.suffix.lower())
+            job_exec[chave_saida] = str(local)
+            locais.append((local, destino))
+        if not job.get("saida_jpg"):
+            job_exec["saida_jpg"] = ""
+
+        motor.GERENCIADOR.executar(job_exec, aviso=print)
+
+        for local, destino in locais:
+            if not local.is_file() or local.stat().st_size == 0:
+                raise Exception("O PHOTOCRAFT NÃO GEROU O ARQUIVO LOCAL (ou está vazio): " + str(local))
+        for local, destino in locais:
+            copiar_com_retry(local, destino, "ARQUIVO DE SAÍDA NO DESTINO")
+        for _, destino in locais:
+            if not destino.is_file() or destino.stat().st_size == 0:
+                raise MotorIndisponivel("ARQUIVO DE SAÍDA NÃO FOI CRIADO OU ESTÁ VAZIO:\n\n" + str(destino))
+    finally:
+        shutil.rmtree(pasta, ignore_errors=True)
+
+
+atexit.register(lambda: encerrar_motores())
+
+
+class MotorIndisponivel(Exception):
+    """Erro que o Photoshop também teria (molde, foto ou destino): não adianta tentar o outro motor."""
+
+
+def executar_job(job):
+    """
+    Rodízio: PhotoCraft primeiro; se não conseguir (ou não souber fazer algo), refaz no Photoshop.
+    motor_capas = "auto" | "photocraft" | "photoshop" (config ou --motor). Devolve o motor que fez a capa.
+    """
+    if MOTOR_CAPAS != "photoshop":
+        try:
+            executar_photocraft(job)
+            print("[PhotoCraft] capa feita:", job["modelo"], "-", job["nome"])
+            return "photocraft"
+        except MotorIndisponivel as e:
+            raise Exception(str(e))
+        except Exception as e:
+            motivo = " ".join(str(e).split())[:300] or e.__class__.__name__
+            if MOTOR_CAPAS == "photocraft":
+                raise Exception("[PhotoCraft] não conseguiu (" + motivo + ")")
+            print("[PhotoCraft] não conseguiu (" + motivo + "); usando Photoshop")
+    executar_photoshop(job)
+    print("[Photoshop] capa feita:", job["modelo"], "-", job["nome"])
+    return "photoshop"
 
 
 # ============================================================
@@ -7882,6 +8008,7 @@ def aplicar_curso_manual_foto(job):
         str(cursos_por_foto.get(_chave_caminho_foto(caminho), "")).strip()
         for caminho in job.get("fotos", {}).values()
         if str(cursos_por_foto.get(_chave_caminho_foto(caminho), "")).strip()
+        and Path(str(caminho)).parent != PASTA_FOTO_PADRAO  # imagem padrão é de todos: não carrega curso
     }
     if not cursos:
         return job
@@ -8086,6 +8213,8 @@ def ajustar_saidas_existentes(job):
 
 
 def _molde_da_foto(job, chave_foto):
+    if job.get("molde_foto"):
+        return job["molde_foto"]
     if chave_foto == "foto34":
         return "24X34"
     if "20X20" in str(job.get("modelo", "")).upper():
@@ -8105,6 +8234,9 @@ def preparar_foto_no_molde(caminho, tamanho_foto):
 
     caminho = Path(caminho)
     cfg = rf.carregar_config()
+    if tamanho_foto == TAM_FOTO_VARIANTE:
+        # foto vertical da capa 30X22 variante: recorta do ORIGINAL no formato da FOTO do PSD variante
+        cfg = dict(cfg, moldes=dict(cfg["moldes"], **{TAM_FOTO_VARIANTE: MOLDE_VARIANTE_30X22}))
     molde = cfg["moldes"].get(tamanho_foto)
     if not molde or rf.no_molde(rf.tamanho_rapido(caminho), molde):
         return caminho
@@ -8112,10 +8244,20 @@ def preparar_foto_no_molde(caminho, tamanho_foto):
     img, icc, _ = rf.abrir_foto(rf.fonte_original(caminho, cfg))
     caixa = rf.caixa_manual(caminho, tamanho_foto, img.size, molde)
     modo = "corte manual salvo"
+    if caixa is None and tamanho_foto == TAM_FOTO_VARIANTE:
+        # variante (pedido dela, 25/11/2026): por padrão MEIO CORPO — do capelo até a cintura, pelo rosto;
+        # sem rosto, a foto inteira
+        caixa, _rosto = rf.caixa_automatica(img, tamanho_foto, cfg, {tamanho_foto: CALIB_MEIO_CORPO_VARIANTE})
+        modo = "meio corpo, variante"
+        if caixa is None:
+            caixa = rf.ajustar_caixa((0, 0, img.size[0], img.size[1]), img.size, molde)
+            modo = "foto inteira (sem rosto), variante"
     if caixa is None:
         calib = {t: dict(rf.CALIBRACAO_PADRAO) for t in cfg["moldes"]}
         if rf.CALIBRACAO_FILE.is_file():
             calib.update(json.loads(rf.CALIBRACAO_FILE.read_text(encoding="utf-8")))
+        if tamanho_foto == TAM_FOTO_VARIANTE:
+            calib[TAM_FOTO_VARIANTE] = dict(calib.get("24X34") or rf.CALIBRACAO_PADRAO)  # vertical como o 24X34
         caixa, _ = rf.caixa_automatica(img, tamanho_foto, cfg, calib)
         modo = "pelo rosto"
     if caixa is None:
@@ -8145,8 +8287,17 @@ def preparar_fotos_do_job(job):
             job["fotos"][chave_foto] = str(preparar_foto_no_molde(caminho, _molde_da_foto(job, chave_foto)))
 
 
+def job_com_foto_padrao(job):
+    return any(c and Path(str(c)).parent == PASTA_FOTO_PADRAO for c in (job.get("fotos") or {}).values())
+
+
 def rodar_job(job, rotulo):
     """Executa um job respeitando o que já existe. Retorna a mensagem."""
+
+    if job_com_foto_padrao(job):
+        # Sem foto da pessoa: a imagem padrão só aparece nas telas; na geração a capa é ignorada (18/11/2026)
+        print(">>> IGNORANDO", rotulo, "— sem foto da pessoa (está com a imagem padrão)")
+        return None
 
     capa_jpg = job.get("saida_jpg") or ""
     aplicar_curso_manual_foto(job)
@@ -8165,7 +8316,7 @@ def rodar_job(job, rotulo):
         print(">>> PSD JA EXISTE — GERANDO SO O JPG")
 
     if not DRY_RUN:
-        executar_photoshop(job)
+        executar_job(job)
 
     if modo == "SO_PSD":
         mensagem = rotulo + " PSD GERADO"
@@ -8230,7 +8381,7 @@ def garantir_verso_30x20():
         return verso
 
     print(">>> GERANDO O VERSO PADRÃO DO ESTOJO 30X20")
-    executar_photoshop({
+    executar_job({
         "nome": "VERSO PADRAO",
         "modelo": "ESTOJO 30X20 VERSO",
         "template": str(molde),
@@ -8266,7 +8417,7 @@ def gerar_estojo(nome, tamanho, capa_jpg, forcar=False):
     if DRY_RUN:
         return "DRY-RUN"
 
-    executar_photoshop(job)
+    executar_job(job)
 
     if tamanho == "30X20":
         copiar_com_retry(garantir_verso_30x20(), saidas[1], "VERSO DO ESTOJO 30X20")
@@ -8407,8 +8558,15 @@ def processar_registro(registro):
 
     elif chave(modelo_nome) == chave("PRIME BOOK 30X22"):
 
+        frente_sem_foto = False
         for lado in ("FRENTE", "VERSO"):
             job = criar_job_30x22(registro, lado)
+            if lado == "FRENTE":
+                frente_sem_foto = job_com_foto_padrao(job)
+            elif frente_sem_foto:
+                print(">>> IGNORANDO 30X22 VERSO — a frente está sem foto da pessoa")
+                pulados += 1
+                continue
 
             print()
             print(">>> PROCESSANDO 30X22 " + lado)
@@ -8445,7 +8603,12 @@ def processar_registro(registro):
             "nome": registro["nome"],
             "curso": registro["curso"],
             "plano": registro["plano"],
-            "mensagem": "JPG e PSD ja existentes — pulado" if EXPORT_PSD else "JPG ja existente — pulado",
+            "mensagem": (
+                "SEM FOTO da pessoa (imagem padrão) — capa ignorada"
+                if any(s.startswith(formatar_nome(registro["nome"]) + " ") or s == formatar_nome(registro["nome"])
+                       for s in SEM_FOTO_USOU_PADRAO)
+                else ("JPG e PSD ja existentes — pulado" if EXPORT_PSD else "JPG ja existente — pulado")
+            ),
         }
 
     return {
@@ -8571,6 +8734,18 @@ def parse_args(argv=None):
         help="Não faz o estojo depois da capa",
     )
     parser.add_argument(
+        "--layout-30x22",
+        choices=["auto", "variante", "normal"],
+        default=None,
+        help="Trava o layout 30X22 do lote inteiro (auto, variante ou normal)",
+    )
+    parser.add_argument(
+        "--motor",
+        choices=list(MOTORES_CAPAS),
+        default=None,
+        help="Motor das capas: auto (PhotoCraft e, se falhar, Photoshop), photocraft ou photoshop",
+    )
+    parser.add_argument(
         "--parar-arquivo",
         default=None,
         help="Se este arquivo aparecer, para antes da proxima capa (botao Parar da UI)",
@@ -8588,9 +8763,14 @@ def aplicar_args(args):
 
     global DRY_RUN, EXPORT_JPG, EXPORT_PSD, SKIP_EXISTING
     global BERLIM_GERAR_24, BERLIM_GERAR_20, PLANILHA_ESCOLHIDA
-    global GERAR_ESTOJO
+    global GERAR_ESTOJO, LAYOUT_30X22, MOTOR_CAPAS
 
     carregar_config(args.config)
+
+    if getattr(args, "layout_30x22", None):
+        LAYOUT_30X22 = args.layout_30x22
+    if getattr(args, "motor", None):
+        MOTOR_CAPAS = args.motor
 
     if args.sem_estojo:
         GERAR_ESTOJO = False
@@ -8824,6 +9004,31 @@ def main(argv=None):
         print("Nenhum registro para processar.")
         return
 
+    global LAYOUT_30X22
+    if LAYOUT_30X22 == "auto":
+        regs_3022 = [
+            r for r in registros
+            if chave(r.get("plano", "")) == chave("PRIME BOOK 30X22")
+        ]
+        if len(regs_3022) > 1:
+            n_vert = 0
+            n_horiz = 0
+            for r in regs_3022:
+                try:
+                    f_p = encontrar_foto(formatar_nome(r["nome"]), "30X20")
+                    if foto_e_vertical(f_p):
+                        n_vert += 1
+                    else:
+                        n_horiz += 1
+                except Exception:
+                    pass
+            if n_vert or n_horiz:
+                LAYOUT_30X22 = "variante" if n_vert >= n_horiz else "normal"
+                print(
+                    f"  [30X22 TRAVA DE LAYOUT] verticais={n_vert}, horizontais={n_horiz} -> "
+                    f"lote inteiro travado em '{LAYOUT_30X22.upper()}' (sem misturar layouts)."
+                )
+
     if args.preflight:
         rodar_preflight(registros)
         return
@@ -8899,6 +9104,11 @@ def main(argv=None):
     print("=" * 75)
     print("PROCESSAMENTO FINALIZADO.")
     print("OK:", ok, "| SKIP:", skip, "| ERRO:", erro)
+    sem_foto = list(dict.fromkeys(SEM_FOTO_USOU_PADRAO))
+    if sem_foto:
+        print("IGNORADOS — SEM FOTO (estão com a imagem padrão; ponha a foto com o nome completo e gere de novo):", len(sem_foto))
+        for n in sem_foto:
+            print("  ", n)
     print("=" * 75)
 
 
@@ -8915,4 +9125,7 @@ if __name__ == "__main__":
         except Exception as e:
             print("AVISO ao carregar config:", e)
 
-    main()
+    try:
+        main()
+    finally:
+        encerrar_motores()  # fecha o PhotoCraft e apaga o temporário dele

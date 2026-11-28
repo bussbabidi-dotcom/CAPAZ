@@ -1,0 +1,25 @@
+{
+  "tamanho": "30X20",
+  "simbolo": "RADIO",
+  "rgb": [
+    255,
+    255,
+    0
+  ],
+  "foto": [
+    1020.85,
+    -2.27,
+    2000.0,
+    763.81
+  ],
+  "foto_visivel": [
+    1020.85,
+    0.0,
+    2000.0,
+    761.28
+  ],
+  "frente_depois_foto": true,
+  "psd_mtime_ns": 1795468256672105500,
+  "versao": 5,
+  "preset_png": "C:\\Users\\REIS\\Documents\\PAPA 2\\vazio\\CAPAZ\\previa_capas\\presets\\30X20_radio_ffff00.png"
+}
